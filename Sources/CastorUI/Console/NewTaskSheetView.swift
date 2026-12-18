@@ -91,7 +91,9 @@ public struct NewTaskSheetView: View {
                     .foregroundStyle(ConsolePalette.textSecondary)
                     .frame(width: 26, height: 26)
                     .background(Circle().fill(Color.white.opacity(0.08)))
+                    .contentShape(Circle())
             }
+            .contentShape(Circle())
             .buttonStyle(.plain)
         }
     }
@@ -148,7 +150,9 @@ public struct NewTaskSheetView: View {
                                                 Capsule().strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.45) : Color.white.opacity(0.10), lineWidth: 0.75)
                                             )
                                     )
+                                    .contentShape(Capsule())
                             }
+                            .contentShape(Capsule())
                             .buttonStyle(.plain)
                         }
                     }
@@ -174,6 +178,7 @@ public struct NewTaskSheetView: View {
                     }
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(ConsolePalette.cyanGlow)
+                    .contentShape(Rectangle())
                     .buttonStyle(.plain)
                 }
             } else {
@@ -264,7 +269,9 @@ public struct NewTaskSheetView: View {
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(ConsolePalette.textSecondary)
                     }
+                    .contentShape(Rectangle())
                 }
+                .contentShape(Rectangle())
                 .buttonStyle(.plain)
 
                 Spacer()
@@ -287,7 +294,9 @@ public struct NewTaskSheetView: View {
                                     Capsule()
                                         .fill(active ? ConsolePalette.cyanGlow.opacity(0.16) : Color.white.opacity(0.06))
                                 )
+                                .contentShape(Capsule())
                         }
+                        .contentShape(Capsule())
                         .buttonStyle(.plain)
                     }
                 }

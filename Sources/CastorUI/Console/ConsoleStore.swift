@@ -68,6 +68,8 @@ public final class ConsoleStore: ObservableObject {
 
     // Navigation & view state
     @Published public var selectedTab: ConsoleTab
+    @Published public var hoveredTab: ConsoleTab? = nil
+    @Published public var isBriefExpanded: Bool = false
     @Published public var taskFilter: TaskFilter = .all
     @Published public var searchQuery: String = ""
     @Published public var selectedTaskId: String?
@@ -371,10 +373,21 @@ public final class ConsoleStore: ObservableObject {
         }
     }
 
+    public func selectTab(_ tab: ConsoleTab) {
+        selectedTab = tab
+        if !isSnapshot {
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            Task { @MainActor [weak self] in
+                await self?.refreshAll(quiet: true)
+            }
+        }
+    }
+
     public func selectTask(_ taskId: String) {
         if selectedTaskId != taskId {
             selectedTaskId = taskId
             composerText = ""
+            isBriefExpanded = false
             selectedTaskDetail = nil
         }
         Task { @MainActor [weak self] in

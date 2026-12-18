@@ -185,7 +185,9 @@ public struct SlotPoolView: View {
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         .fill(selected ? ConsolePalette.cyanGlow.opacity(0.16) : Color.white.opacity(0.05))
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .buttonStyle(.plain)
                     }
                 }
@@ -221,7 +223,9 @@ public struct SlotPoolView: View {
                             .font(.system(size: 10, weight: .bold))
                             .frame(width: 20, height: 20)
                             .background(Circle().fill(Color.white.opacity(0.08)))
+                            .contentShape(Circle())
                     }
+                    .contentShape(Circle())
                     .buttonStyle(.plain)
 
                     Text("\(store.pruneKeepPerMount)")
@@ -236,7 +240,9 @@ public struct SlotPoolView: View {
                             .font(.system(size: 10, weight: .bold))
                             .frame(width: 20, height: 20)
                             .background(Circle().fill(Color.white.opacity(0.08)))
+                            .contentShape(Circle())
                     }
+                    .contentShape(Circle())
                     .buttonStyle(.plain)
                 }
 
@@ -400,7 +406,9 @@ public struct SlotPoolView: View {
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
                     .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.12)))
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .buttonStyle(.plain)
             } else if slot.status != .busy && slot.status != .retired {
                 ConsoleActionButton("Delete", icon: "trash", style: .danger, compact: true, disabled: store.isPruning) {

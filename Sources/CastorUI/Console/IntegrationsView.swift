@@ -278,7 +278,9 @@ public struct IntegrationsView: View {
                     .fill(ConsolePalette.cardFill)
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
             )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .buttonStyle(.plain)
     }
 
@@ -328,7 +330,9 @@ public struct IntegrationsView: View {
                     .fill(checked ? Color.white.opacity(0.065) : ConsolePalette.cardFill)
                     .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(checked ? ConsolePalette.cyanGlow.opacity(0.42) : ConsolePalette.cardBorder, lineWidth: 1))
             )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .buttonStyle(.plain)
     }
 

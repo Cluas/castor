@@ -125,6 +125,7 @@ public struct ConsoleMainView: View {
                         .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.white.opacity(0.16)))
                 }
                 .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
                 .background(
@@ -141,7 +142,9 @@ public struct ConsoleMainView: View {
                                 .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
                         )
                 )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .buttonStyle(ConsolePressButtonStyle())
             .padding(.horizontal, 12)
 
@@ -214,13 +217,9 @@ public struct ConsoleMainView: View {
 
     private func sidebarNavItem(_ tab: ConsoleStore.ConsoleTab, badge: String?, badgeTint: Color) -> some View {
         let selected = store.selectedTab == tab
+        let hovered = store.hoveredTab == tab
         return Button {
-            store.selectedTab = tab
-            if !store.isSnapshot {
-                Task { @MainActor in
-                    await store.refreshAll(quiet: true)
-                }
-            }
+            store.selectTab(tab)
         } label: {
             HStack(spacing: 9) {
                 Image(systemName: tab.iconName)
@@ -243,18 +242,24 @@ public struct ConsoleMainView: View {
                         .background(Capsule().fill(badgeTint.opacity(0.16)))
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(selected ? ConsolePalette.surfaceSelected : Color.clear)
+                    .fill(selected ? ConsolePalette.surfaceSelected : (hovered ? Color.white.opacity(0.055) : Color.white.opacity(0.001)))
                     .overlay(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.28) : Color.clear, lineWidth: 1)
+                            .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.28) : Color.white.opacity(0.001), lineWidth: 1)
                     )
             )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
+        .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .buttonStyle(.plain)
+        .onHover { isHovered in
+            store.hoveredTab = isHovered ? tab : (store.hoveredTab == tab ? nil : store.hoveredTab)
+        }
     }
 
     private func sidebarStatusRow(title: String, value: String, ok: Bool) -> some View {

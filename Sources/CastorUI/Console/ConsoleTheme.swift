@@ -237,7 +237,9 @@ internal struct ConsoleActionButton: View {
             )
             .foregroundStyle(foregroundColor)
             .opacity(disabled ? 0.45 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous))
         }
+        .contentShape(RoundedRectangle(cornerRadius: compact ? 8 : 9, style: .continuous))
         .buttonStyle(ConsolePressButtonStyle())
         .disabled(disabled)
     }

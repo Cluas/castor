@@ -46,7 +46,9 @@ public struct TasksWorkbenchView: View {
                             .foregroundStyle(ConsolePalette.textSecondary)
                             .frame(width: 26, height: 26)
                             .background(Circle().fill(Color.white.opacity(0.07)))
+                            .contentShape(Circle())
                     }
+                    .contentShape(Circle())
                     .buttonStyle(.plain)
                     .help("Refresh task list")
                 }
@@ -65,13 +67,15 @@ public struct TasksWorkbenchView: View {
                                 .padding(.vertical, 5)
                                 .background(
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(selected ? ConsolePalette.cyanGlow.opacity(0.20) : Color.clear)
+                                        .fill(selected ? ConsolePalette.cyanGlow.opacity(0.20) : Color.white.opacity(0.001))
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.45) : Color.clear, lineWidth: 0.75)
+                                                .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.45) : Color.white.opacity(0.001), lineWidth: 0.75)
                                         )
                                 )
+                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .buttonStyle(.plain)
                     }
                 }
@@ -98,6 +102,8 @@ public struct TasksWorkbenchView: View {
                             Image(systemName: "xmark.circle.fill")
                                 .font(.system(size: 11))
                                 .foregroundStyle(ConsolePalette.textMuted)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -219,7 +225,9 @@ public struct TasksWorkbenchView: View {
                             .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.55) : ConsolePalette.cardBorder, lineWidth: 1)
                     )
             )
+            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .buttonStyle(.plain)
     }
 
@@ -281,6 +289,8 @@ public struct TasksWorkbenchView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Text(task.taskId)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
                                 Image(systemName: store.copiedTextFeedback == "taskId" ? "checkmark" : "doc.on.doc")
                                     .font(.system(size: 9))
                             }
@@ -289,6 +299,7 @@ public struct TasksWorkbenchView: View {
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.06)))
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .help("Copy task ID")
@@ -394,9 +405,11 @@ public struct TasksWorkbenchView: View {
                 .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(active ? ConsolePalette.cyanGlow.opacity(0.20) : Color.clear)
+                        .fill(active ? ConsolePalette.cyanGlow.opacity(0.20) : Color.white.opacity(0.001))
                 )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
+        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .buttonStyle(.plain)
     }
 
@@ -410,27 +423,9 @@ public struct TasksWorkbenchView: View {
     }
 
     private func outputBody(_ task: TaskRecord) -> some View {
-        ScrollView {
+        let isLongBrief = task.briefText.count > 180 || task.briefText.contains("\n")
+        return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                // Original brief callout
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("DISPATCHED BRIEF")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundStyle(ConsolePalette.textMuted)
-                    Text(task.briefText)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(ConsolePalette.textPrimary)
-                        .textSelection(.enabled)
-                }
-                .padding(13)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(ConsolePalette.cardFill)
-                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
-                )
-
                 if let err = task.error {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 7) {
@@ -522,6 +517,51 @@ public struct TasksWorkbenchView: View {
                         .foregroundStyle(ConsolePalette.textMuted)
                         .padding(14)
                 }
+
+                // Dispatched brief callout (collapsible when long so output stays front-and-center)
+                VStack(alignment: .leading, spacing: 6) {
+                    if isLongBrief {
+                        Button {
+                            store.isBriefExpanded.toggle()
+                        } label: {
+                            HStack {
+                                Text("DISPATCHED BRIEF")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .tracking(0.8)
+                                    .foregroundStyle(ConsolePalette.textMuted)
+                                Spacer()
+                                HStack(spacing: 4) {
+                                    Text(store.isBriefExpanded ? "Collapse" : "Expand")
+                                    Image(systemName: store.isBriefExpanded ? "chevron.up" : "chevron.down")
+                                        .font(.system(size: 9))
+                                }
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(ConsolePalette.cyanGlow)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text("DISPATCHED BRIEF")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundStyle(ConsolePalette.textMuted)
+                    }
+
+                    Text(task.briefText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ConsolePalette.textSecondary)
+                        .lineLimit((isLongBrief && !store.isBriefExpanded) ? 3 : nil)
+                        .textSelection(.enabled)
+                }
+                .padding(13)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(ConsolePalette.cardFill)
+                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
+                )
             }
             .padding(20)
         }
