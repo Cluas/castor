@@ -4,6 +4,7 @@ import CastorAX
 import CastorMCP
 import CastorProtocol
 import Foundation
+import Security
 
 @MainActor
 public final class OnboardingViewModel: ObservableObject {
@@ -27,10 +28,15 @@ public final class OnboardingViewModel: ObservableObject {
     @Published public var daemonHealthy: Bool = false
     @Published public var daemonPid: Int32?
     @Published public var copiedQuickstart: Bool = false
+    @Published public var isResettingTCC: Bool = false
+    @Published public var tccResetMessage: String?
+    @Published public var tccResetFailed: Bool = false
 
     public let appBundleURL: URL
     public let targetBinaryPath: String
     public let isSnapshot: Bool
+    public let isAdHocSigned: Bool
+    public let bundleIdentifier: String
 
     private var tccPollTimer: Timer?
     private var appActiveObserver: NSObjectProtocol?
@@ -54,6 +60,7 @@ public final class OnboardingViewModel: ObservableObject {
         self.currentStep = max(0, min(2, initialStep))
         self.isSnapshot = isSnapshot
         self.tccTrusted = AXIsProcessTrusted()
+        self.bundleIdentifier = Bundle.main.bundleIdentifier ?? "dev.castor.app"
 
         let fm = FileManager.default
         let bundleURL = Bundle.main.bundleURL
@@ -73,6 +80,8 @@ public final class OnboardingViewModel: ObservableObject {
             self.targetBinaryPath = fallback.path
         }
 
+        self.isAdHocSigned = Self.detectAdHocSigned(appBundleURL: self.appBundleURL)
+
         detectAgents()
         refreshSystemState()
     }
@@ -81,6 +90,10 @@ public final class OnboardingViewModel: ObservableObject {
         let nowTrusted = AXIsProcessTrusted()
         if nowTrusted != tccTrusted {
             tccTrusted = nowTrusted
+        }
+        if nowTrusted {
+            tccResetMessage = nil
+            tccResetFailed = false
         }
     }
 
@@ -177,6 +190,77 @@ public final class OnboardingViewModel: ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    public func resetStaleTCCEntry() {
+        guard !isSnapshot, !isResettingTCC else { return }
+        isResettingTCC = true
+        tccResetFailed = false
+        tccResetMessage = "Resetting stale Accessibility entry..."
+
+        let bundleID = bundleIdentifier
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let exitCode: Int32 = {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+                process.arguments = ["reset", "Accessibility", bundleID]
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = pipe
+                do {
+                    try process.run()
+                    _ = pipe.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    return process.terminationStatus
+                } catch {
+                    return -1
+                }
+            }()
+
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.isResettingTCC = false
+                self.updateTCCStatus()
+                if exitCode == 0 {
+                    self.tccResetFailed = false
+                    self.tccResetMessage = "Stale entry cleared — drag Castor.app onto Settings now."
+                } else {
+                    self.tccResetFailed = true
+                    self.tccResetMessage = "In Settings, select Castor, click '−' to remove it, then drag Castor.app back in."
+                }
+                self.openAccessibilitySettings()
+            }
+
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            await MainActor.run { [weak self] in
+                self?.updateTCCStatus()
+            }
+        }
+    }
+
+    private nonisolated static func detectAdHocSigned(appBundleURL: URL) -> Bool {
+        var staticCode: SecStaticCode?
+        if SecStaticCodeCreateWithPath(appBundleURL as CFURL, [], &staticCode) != errSecSuccess {
+            var selfCode: SecCode?
+            if SecCodeCopySelf([], &selfCode) == errSecSuccess, let selfCode {
+                _ = SecCodeCopyStaticCode(selfCode, [], &staticCode)
+            }
+        }
+        guard let code = staticCode else { return true }
+        var info: CFDictionary?
+        let status = SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info)
+        guard status == errSecSuccess, let dict = info as? [String: Any] else {
+            return true
+        }
+        let flags: UInt32
+        if let raw = dict[kSecCodeInfoFlags as String] as? UInt32 {
+            flags = raw
+        } else if let num = dict[kSecCodeInfoFlags as String] as? NSNumber {
+            flags = num.uint32Value
+        } else {
+            flags = 0
+        }
+        return (flags & 0x0002) != 0 || (dict[kSecCodeInfoTeamIdentifier as String] == nil)
     }
 
     public func revealAppInFinder() {

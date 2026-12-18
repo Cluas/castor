@@ -18,6 +18,9 @@ cask "castor" do
   binary "#{appdir}/Castor.app/Contents/MacOS/castor", target: "castor"
 
   postflight do
+    system_command "/bin/sh",
+                   args: ["-c", 'codesign -dvv "$1" 2>&1 | grep -q "Signature=adhoc" && /usr/bin/tccutil reset Accessibility dev.castor.app || true', "_", "#{appdir}/Castor.app"],
+                   must_succeed: false
     system_command "/usr/bin/open", args: ["#{appdir}/Castor.app"]
   end
 

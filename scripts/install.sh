@@ -34,7 +34,19 @@ if [[ ! -d "$APP_SRC" ]]; then
   exit 1
 fi
 
+OLD_CDHASH=""
+if [[ -d "$APP_DEST" ]]; then
+  OLD_CDHASH="$(codesign -dvvv "$APP_DEST" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}' || true)"
+fi
+NEW_CDHASH="$(codesign -dvvv "$APP_SRC" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}' || true)"
+IS_ADHOC=false
+if codesign -dvv "$APP_SRC" 2>&1 | grep -q "Signature=adhoc"; then
+  IS_ADHOC=true
+fi
+
 echo "Installing Castor.app to $APP_DEST..."
+pkill -f "^/Applications/Castor\.app/Contents/MacOS/castor$" >/dev/null 2>&1 || true
+sleep 0.2
 rm -rf "$APP_DEST"
 ditto "$APP_SRC" "$APP_DEST"
 
@@ -42,6 +54,22 @@ BIN_DIR="$HOME/.local/bin"
 mkdir -p "$BIN_DIR"
 ln -sfn "$APP_DEST/Contents/MacOS/castor" "$BIN_DIR/castor"
 echo "Linked CLI at $BIN_DIR/castor -> $APP_DEST/Contents/MacOS/castor"
+
+if [[ "$IS_ADHOC" == true && "$OLD_CDHASH" != "$NEW_CDHASH" ]]; then
+  echo "Detected updated ad-hoc signature (CDHash changed); resetting stale Accessibility TCC entry for dev.castor.app..."
+  if TCC_OUTPUT="$(/usr/bin/tccutil reset Accessibility dev.castor.app 2>&1)"; then
+    echo "Reset stale Accessibility TCC entry for dev.castor.app.${TCC_OUTPUT:+ ($TCC_OUTPUT)}"
+  else
+    echo "Warning: could not automatically reset Accessibility TCC entry${TCC_OUTPUT:+ ($TCC_OUTPUT)}." >&2
+    echo "In System Settings → Privacy & Security → Accessibility, select Castor, click '−' to remove it, then drag Castor.app back in." >&2
+  fi
+fi
+
+UID_NUM="$(id -u)"
+if launchctl print "gui/${UID_NUM}/dev.castor.daemon" >/dev/null 2>&1; then
+  echo "Restarting LaunchAgent dev.castor.daemon with updated binary..."
+  launchctl kickstart -k "gui/${UID_NUM}/dev.castor.daemon" >/dev/null 2>&1 || true
+fi
 
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;

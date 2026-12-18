@@ -192,7 +192,8 @@ public struct OnboardingView: View {
     // MARK: - Step 1: Accessibility Drag-to-Settings Hero
 
     private var accessibilityStep: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let isGrantedPreview = !viewModel.isSnapshot && viewModel.tccTrusted
+        return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Grant Accessibility Permission")
                     .font(.system(size: 21, weight: .bold))
@@ -208,10 +209,9 @@ public struct OnboardingView: View {
 
             dragGuideStage
                 .frame(maxWidth: .infinity)
-                .frame(height: 256)
+                .frame(height: 222)
 
             HStack(spacing: 10) {
-                let isGrantedPreview = !viewModel.isSnapshot && viewModel.tccTrusted
                 if isGrantedPreview {
                     HStack(spacing: 7) {
                         Image(systemName: "checkmark.seal.fill")
@@ -255,7 +255,77 @@ public struct OnboardingView: View {
                     viewModel.openAccessibilitySettings()
                 }
             }
+
+            if !isGrantedPreview {
+                stalePermissionRecoveryBar
+            }
         }
+    }
+
+    private var stalePermissionRecoveryBar: some View {
+        let iconName: String
+        let iconColor: Color
+        let messageText: String
+        let textColor: Color
+        let fillColor: Color
+        let borderColor: Color
+
+        if let msg = viewModel.tccResetMessage {
+            iconName = viewModel.tccResetFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+            iconColor = viewModel.tccResetFailed ? CastorPalette.amber : CastorPalette.emerald
+            messageText = msg
+            textColor = .white.opacity(0.88)
+            fillColor = iconColor.opacity(0.10)
+            borderColor = iconColor.opacity(0.32)
+        } else {
+            iconName = "arrow.counterclockwise.circle"
+            iconColor = CastorPalette.cyanGlow.opacity(0.85)
+            messageText = viewModel.isAdHocSigned
+                ? "Already toggled ON after a rebuild? Reset the stale macOS entry first."
+                : "Already toggled ON in Settings? Reset the cached macOS entry and re-add."
+            textColor = .white.opacity(0.68)
+            fillColor = CastorPalette.cardFill
+            borderColor = CastorPalette.cardBorder
+        }
+
+        return HStack(spacing: 9) {
+            Image(systemName: iconName)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(iconColor)
+
+            Text(messageText)
+                .font(.system(size: 11.5))
+                .foregroundStyle(textColor)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 8)
+
+            Button {
+                viewModel.resetStaleTCCEntry()
+            } label: {
+                Text(viewModel.isResettingTCC ? "Resetting..." : "Reset Entry")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(
+                        Capsule()
+                            .fill(Color.white.opacity(0.09))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75))
+                    )
+            }
+            .buttonStyle(CastorPressButtonStyle())
+            .disabled(viewModel.isResettingTCC)
+            .opacity(viewModel.isResettingTCC ? 0.55 : 1.0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(fillColor)
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(borderColor, lineWidth: 1))
+        )
     }
 
     private var dragGuideStage: some View {

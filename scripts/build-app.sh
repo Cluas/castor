@@ -4,7 +4,13 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VERSION="${CASTOR_VERSION:-0.1.0}"
 OUT_APP="${1:-$ROOT_DIR/dist/Castor.app}"
-SIGN_IDENTITY="${CASTOR_SIGN_IDENTITY:--}"
+if [[ -n "${CASTOR_SIGN_IDENTITY:-}" ]]; then
+  SIGN_IDENTITY="$CASTOR_SIGN_IDENTITY"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"Castor Local Dev"'; then
+  SIGN_IDENTITY="Castor Local Dev"
+else
+  SIGN_IDENTITY="-"
+fi
 
 cd "$ROOT_DIR"
 
