@@ -15,18 +15,24 @@ public enum CastorOnboardingApp {
         viewModel.startPollingTCC()
 
         let rootView = OnboardingView(viewModel: viewModel)
+            .preferredColorScheme(.dark)
         let hostingController = NSHostingController(rootView: rootView)
 
         let window = NSWindow(contentViewController: hostingController)
-        window.title = "Castor Setup"
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.title = "Castor"
+        window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isMovableByWindowBackground = true
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(red: 0.035, green: 0.05, blue: 0.11, alpha: 1.0)
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 720, height: 540))
+        window.setContentSize(NSSize(width: 760, height: 560))
 
         // Position slightly left of screen center so System Settings sits comfortably beside it.
         if let screenFrame = NSScreen.main?.visibleFrame {
-            let x = screenFrame.minX + max(40, (screenFrame.width - 720) * 0.28)
-            let y = screenFrame.minY + (screenFrame.height - 540) * 0.56
+            let x = screenFrame.minX + max(40, (screenFrame.width - 760) * 0.28)
+            let y = screenFrame.minY + (screenFrame.height - 560) * 0.56
             window.setFrameOrigin(NSPoint(x: x, y: y))
         } else {
             window.center()
@@ -54,6 +60,7 @@ public enum CastorOnboardingApp {
 
         let viewModel = OnboardingViewModel(initialStep: step, isSnapshot: true)
         let view = OnboardingView(viewModel: viewModel)
+            .preferredColorScheme(.dark)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2.0
 

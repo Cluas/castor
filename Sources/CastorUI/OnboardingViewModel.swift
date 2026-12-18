@@ -26,6 +26,7 @@ public final class OnboardingViewModel: ObservableObject {
     @Published public var installErrorMessage: String?
     @Published public var daemonHealthy: Bool = false
     @Published public var daemonPid: Int32?
+    @Published public var copiedQuickstart: Bool = false
 
     public let appBundleURL: URL
     public let targetBinaryPath: String
@@ -196,6 +197,17 @@ public final class OnboardingViewModel: ObservableObject {
             selectedAgents.remove(agent)
         } else {
             selectedAgents.insert(agent)
+        }
+    }
+
+    public func copyQuickstartCommand() {
+        let cmd = "castor doctor && castor run --dir ~/code/x --ephemeral --brief \"Summarize README.md\""
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        copiedQuickstart = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            self?.copiedQuickstart = false
         }
     }
 
