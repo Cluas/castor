@@ -2,10 +2,10 @@ cask "castor" do
   version "0.1.0"
   sha256 :no_check
 
-  url "https://github.com/OWNER/castor/releases/download/v#{version}/Castor-#{version}-arm64.dmg"
+  url "https://github.com/Cluas/castor/releases/download/v#{version}/Castor-#{version}-arm64.dmg"
   name "Castor"
   desc "Single-TCC LaunchAgent & 3-Era MCP Bridge for Gemini.app Task mode"
-  homepage "https://github.com/OWNER/castor"
+  homepage "https://github.com/Cluas/castor"
 
   livecheck do
     url :url

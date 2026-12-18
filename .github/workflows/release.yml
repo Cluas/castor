@@ -59,26 +59,24 @@ jobs:
 
   update-homebrew-tap:
     needs: build-release
-    if: ${{ vars.HOMEBREW_TAP_REPO != '' && secrets.HOMEBREW_TAP_TOKEN != '' }}
+    if: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN != '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/checkout@v4
         with:
-          repository: ${{ vars.HOMEBREW_TAP_REPO }}
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          repository: ${{ vars.HOMEBREW_TAP_REPO || 'Cluas/homebrew-tap' }}
+          token: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
           path: tap-repo
 
       - name: Render and push Casks/castor.rb
         run: |
           VERSION="${{ needs.build-release.outputs.version }}"
           SHA="${{ needs.build-release.outputs.sha256 }}"
-          OWNER="${GITHUB_REPOSITORY%%/*}"
           mkdir -p tap-repo/Casks
-          sed -e "s|version \"0.1.0\"|version \"${VERSION}\"|g" \
-              -e "s|sha256 :no_check|sha256 \"${SHA}\"|g" \
-              -e "s|OWNER|${OWNER}|g" \
+          sed -E -e "s|^[[:space:]]*version \"[^\"]+\"|  version \"${VERSION}\"|" \
+              -e "s|^[[:space:]]*sha256 .*|  sha256 \"${SHA}\"|" \
               packaging/homebrew/castor.rb > tap-repo/Casks/castor.rb
           cd tap-repo
           git config user.name "github-actions[bot]"

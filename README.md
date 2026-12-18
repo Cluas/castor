@@ -26,7 +26,7 @@ Requirements: macOS 15+, `/Applications/Gemini.app`, Swift 6.0+ (Xcode Command L
 ### Option A: Homebrew Cask (Recommended for Release Users)
 
 ```bash
-brew install --cask <OWNER>/tap/castor
+brew install --cask cluas/tap/castor
 ```
 
 Homebrew installs `/Applications/Castor.app`, links the `castor` CLI, and opens the guided setup window automatically (`postflight`). See [packaging/homebrew/castor.rb](packaging/homebrew/castor.rb) and [release.yml](.github/workflows/release.yml) for tap automation.
@@ -34,7 +34,7 @@ Homebrew installs `/Applications/Castor.app`, links the `castor` CLI, and opens 
 ### Option B: Build & Install from Source
 
 ```bash
-git clone https://github.com/OWNER/castor.git
+git clone https://github.com/Cluas/castor.git
 cd castor
 ./scripts/install.sh
 ```
