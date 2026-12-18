@@ -1,144 +1,182 @@
-<p align="center">
-  <img src="assets/castor-icon-squircle.png" width="128" height="128" alt="Castor icon" />
-</p>
+<div align="center">
 
-<h1 align="center">Castor</h1>
+<img src="assets/castor-icon-squircle.png" width="112" alt="Castor" />
 
-<p align="center">
-  Native macOS Console, Menu Bar App, Background Runner &amp; 3-era MCP Server for dispatching coding, research, and debugging tasks to <code>/Applications/Gemini.app</code> (Task mode) on macOS 15+.
-</p>
+# Castor
 
-## Why Castor?
+### Background Gemini tasks, one Console. Any agent.
 
-1. **Castor Console & Menu Bar (`Castor.app`)**: Native SwiftUI + AppKit management console (`⌘N` New Task) featuring **formatted Markdown task reports** (headings, aligned tables, fenced code blocks with copy, blockquotes), clean readable activity streams, a live **Model Picker** (discovers your Gemini.app models with preset fallback), **Sessions** management, and an **Integrations & System** panel — plus a Dockless Menu Bar active-task counter when the main window is closed.
-2. **2-Step Guided Accessibility Setup**: Only the single resident `Castor.app` background daemon touches macOS Accessibility; your terminals, IDEs, and host agents stay unprivileged. Opening `Castor.app` (or running `castor onboard`) opens **System Settings → Privacy & Security → Accessibility** alongside a Gemini-style **floating non-activating drag card** — just drag Castor onto the Accessibility list to unlock Step 2 (**Finish Setup & Connect Editors**).
-3. **Zero-Popup Background Automation**: `CastorAX` drives Gemini.app quietly without stealing focus or popping windows over your active work, and restores focus if folder mounting is needed.
-4. **Reliable File-Mailbox Handshake (`CTP/1`)**: Under the hood, Castor writes `task.json` + `brief.md` into `<project>/.castor/tasks/<task_id>/`, watches `FSEvents`, and verifies atomic `done.json` receipts with strict `task_id` + `nonce` anti-crosstalk matching while keeping technical details out of the everyday UI.
-5. **Automatic Conversation Pool & GC**: Castor reuses mounted Gemini.app sessions with a 15-minute `followup` reservation window, retires conversations after 15 turns, prunes expired excess sessions automatically, and supports `--ephemeral` for one-shot tasks.
-6. **3-Era MCP Server**: `castor mcp` speaks JSON-RPC 2.0 over stdio supporting `2024-11-05` standard MCP, `2025-11-25` MCP Tasks, and `2026-07-28` Stateless Discovery (`server/discover` & `io.modelcontextprotocol/tasks`).
+**Delegate coding, reviews, and research to `/Applications/Gemini.app` — from Castor Console, your terminal, or Claude Code, Codex, Cursor, and Antigravity.**<br>
+Grant macOS Accessibility once to Castor. Every task runs quietly in the background without stealing focus or popping windows.
 
-## Castor Console
+[![Release](https://img.shields.io/github/v/release/Cluas/castor?label=release&color=111111)](https://github.com/Cluas/castor/releases/latest) [![Stars](https://img.shields.io/github/stars/Cluas/castor?style=flat&color=111111)](https://github.com/Cluas/castor/stargazers) [![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)<br>
+![macOS 15+](https://img.shields.io/badge/macOS_15%2B-000000?logo=apple&logoColor=white) ![Swift 6](https://img.shields.io/badge/Swift_6-F05138?logo=swift&logoColor=white) ![Homebrew Cask](https://img.shields.io/badge/Homebrew-cluas%2Ftap%2Fcastor-FBB040?logo=homebrew&logoColor=black)
 
-Launch the desktop Console directly from `/Applications/Castor.app`, the Menu Bar icon, or CLI:
+**[Quick start](#quick-start)** &nbsp;·&nbsp; **[What it does](#what-it-does)** &nbsp;·&nbsp; **[Architecture](#how-it-fits-together)** &nbsp;·&nbsp; **[CLI](#everyday-cli)** &nbsp;·&nbsp; **[Protocols](docs/protocol-ctp.md)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
-```bash
-castor console
-castor console --tab tasks --new-task
-castor console --tab pool
-castor console --tab integrations
-```
+<br>
 
-- **Tasks**: Filter (`All`, `Active`, `Done`, `Issues`), search, inspect formatted Markdown responses (with `Formatted | Raw` toggle), review clean step-by-step activity, send live **Guide** or **Follow-up** messages, or launch **New Task** (`⌘N`) with Workspace Folder & **Model Picker**.
-- **Sessions**: Monitor active/ready Gemini chats per connected folder, prepare sessions ahead of time, or clean up excess idle history.
-- **Integrations**: Restart/stop the background service, re-open the Accessibility drag guide, inspect connected Gemini folders, and configure **Antigravity CLI**, **Claude Code**, **Codex CLI**, and **Cursor**.
+<img src="assets/screenshots/console-tasks.png" width="900" alt="Castor Console: Task list, formatted Markdown result report, aligned tables, prompt drawer, and Follow-up composer" />
 
-## Quick Install (macOS 15+)
+</div>
 
-Requirements: macOS 15+, `/Applications/Gemini.app`, Swift 6.0+ (Xcode Command Line Tools when building from source).
+<br>
 
-### Option A: Homebrew Cask (Recommended for Release Users)
+## Is Castor for you?
 
-```bash
+Using `/Applications/Gemini.app` (Task mode) from terminals or AI coding editors normally hits three walls: every terminal/IDE wants its own macOS Accessibility permission, multiline prompts break fragile UI pasting, and automation pops Gemini in front of your active window. Castor puts all of that behind one native app and background daemon:
+
+- **Single Accessibility boundary**: Only `/Applications/Castor.app` touches macOS Accessibility. Your terminals, Antigravity, Claude Code, Codex CLI, and Cursor stay unprivileged.
+- **Zero-popup background execution**: Tasks dispatch into pre-connected Gemini folders in the background without stealing focus or interrupting your flow.
+- **Readable Console & Menu Bar app**: Review formatted Markdown reports, switch models via the live **Model Picker**, send live **Guide** or **Follow-up** messages, and collapse (`⌘M` / `⌘W`) to a monochrome Menu Bar icon showing active tasks.
+- **Any editor via 3-Era MCP**: Connect Antigravity CLI, Claude Code, Codex CLI, and Cursor in one click — speaking `2024-11-05` MCP, `2025-11-25` MCP Tasks, and `2026-07-28` Stateless Discovery (`io.modelcontextprotocol/tasks`).
+
+It's for you if you want Gemini.app Task mode to act as a reliable background worker for yourself or your AI coding agents on macOS 15+.
+
+## Quick start
+
+**1 · Install.** Install via Homebrew Cask:
+
+```sh
 brew install --cask cluas/tap/castor
 ```
 
-Homebrew installs `/Applications/Castor.app`, links the `castor` CLI, and opens the guided setup window automatically (`postflight`). See [packaging/homebrew/castor.rb](packaging/homebrew/castor.rb) and [release.yml](.github/workflows/release.yml) for tap automation.
+<sub>Requires macOS 15+ (Apple silicon) and `/Applications/Gemini.app`. Homebrew installs `/Applications/Castor.app`, links the `castor` CLI, automatically resets stale ad-hoc Accessibility entries on upgrades, and opens the setup window. Prefer building from source? Clone this repo and run `./scripts/install.sh` (or `./scripts/package-dmg.sh` to build a `.dmg`).</sub>
 
-### Option B: Build & Install from Source
+**2 · Grant Accessibility once.** Drag `Castor` from the setup window or the floating card beside **System Settings → Privacy & Security → Accessibility**, then click **Install & Activate** to start the background service and wire your AI editors.
 
-```bash
-git clone https://github.com/Cluas/castor.git
-cd castor
-./scripts/install.sh
+**3 · Run your first task.** Press `⌘N` inside **Castor Console**, ask your MCP-connected editor to delegate a task, or run from your terminal:
+
+```sh
+castor doctor                                             # verify service, permission, Gemini & folders
+castor run --dir ~/code/my-app --brief "Audit parser edge cases and run swift test"
+castor run --dir ~/code/my-app --ephemeral --brief "Summarize repo architecture"
+castor watch                                              # stream live progress events
+castor followup --conv-id <conv_id> --dir ~/code/my-app --text "Add benchmarks too"
+castor steer <task_id> "Keep backwards compatibility with v1 config"
 ```
 
-`install.sh` builds `/Applications/Castor.app` (signed with an icon and bundled skills), links `~/.local/bin/castor`, and opens the setup window:
+## Supported agents & clients
 
-1. **Step 1 — Accessibility**: Drag `Castor` from the setup window or floating System Settings card into **System Settings → Privacy & Security → Accessibility** to unlock Step 2.
-2. **Step 2 — Finish Setup & Connect Editors**: Confirm `/Applications/Gemini.app` status & connected folders (e.g. `~/code` in **Gemini → Settings → Tasks → Connected Folders**), then click **Install & Activate** to start `dev.castor.daemon` and configure MCP + Skills for Antigravity, Claude Code, Codex CLI, and Cursor. Once trusted, opening `Castor.app` launches **Castor Console** directly.
+<table>
+<tr><td>
 
-### Build DMG / CLI Only
+Castor Console (macOS App) &nbsp;·&nbsp; Menu Bar (`NSStatusItem`) &nbsp;·&nbsp; `castor` CLI &nbsp;·&nbsp; Antigravity CLI &nbsp;·&nbsp; Claude Code &nbsp;·&nbsp; Codex CLI &nbsp;·&nbsp; Cursor &nbsp;·&nbsp; Any MCP Client (`2024-11-05` / `2025-11-25` / `2026-07-28`)
 
-```bash
-# Build signed app bundle + compressed DMG (dist/Castor-0.1.0-arm64.dmg)
-./scripts/package-dmg.sh
+</td></tr>
+</table>
 
-# Or build release binary only
-swift build -c release
+## How it fits together
 
-# Run all Swift Testing unit tests (with Command Line Tools plugin path if Xcode is absent)
-swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
-```
+Clients speak NDJSON over a user-private Unix socket (`0600`) to the single resident `castor` daemon inside `/Applications/Castor.app`, which writes structured file mailboxes (`CTP/1`), triggers Gemini silently over AX, and verifies atomic completion receipts via Darwin `FSEvents`.
 
-## Architecture
+<p align="center">
+  <img src="assets/architecture.svg" width="920" alt="Castor System Architecture: unprivileged clients over CDP/1 AF_UNIX socket to single-TCC CastorDaemon, SQLiteStore, CastorAX, and Gemini.app file-mailboxes" />
+</p>
 
-```
-Host Agents (Antigravity / Codex / Claude / Cursor / Terminal)
-        │  stdio JSON-RPC 2.0 (MCP) or CLI
-        ▼
-  castor mcp / castor <cmd>       (CastorCLI + CastorMCP)
-        │  NDJSON over AF_UNIX (CDP/1, 0600 daemon.sock)
-        ▼
-  castor daemon (LaunchAgent)     (CastorDaemon + CastorStore SQLite + CastorAX)
-        │  Single-line CTP/1 wire prompt + FSEvents mailbox watcher
-        ▼
-  /Applications/Gemini.app        (reads brief.md, writes result.md + done.json)
-```
+<details>
+<summary><b>Protocol specs &amp; Swift package targets</b> — under the hood (`CTP/1`, `CDP/1`, and all 7 Swift 6 targets)</summary>
 
-### Protocol Specifications & Targets
+<br>
 
-- **[CTP/1 — Castor Task Protocol](docs/protocol-ctp.md)**: L1 file-mailbox contract (`task.json`, `brief.md`, `inbox.jsonl`, `events.jsonl`, `result.md`, `done.json`) with nonce verification and graceful fallback.
-- **[CDP/1 — Castor Daemon Protocol](docs/protocol-cdp.md)**: L2 NDJSON RPC + server-push event stream over `AF_UNIX`, with 18 typed `CastorErrorCode`s.
+- **[CTP/1 — Castor Task Protocol](docs/protocol-ctp.md)**: File-mailbox contract (`task.json`, `brief.md`, `inbox.jsonl`, `events.jsonl`, `result.md`, `done.json`) with `task_id` + `nonce` verification and graceful fallback.
+- **[CDP/1 — Castor Daemon Protocol](docs/protocol-cdp.md)**: NDJSON RPC + server-push event stream over `AF_UNIX` (`daemon.sock`), with typed `CastorErrorCode` responses.
 
 | Target | Responsibility |
 | :--- | :--- |
 | `CastorProtocol` | Shared `CTP/1`, `CDP/1`, `TaskPhase` FSM, `CastorError`, `CastorPaths`, and contracts (`CastorStoring`, `AXDriving`) |
-| `CastorStore` | SQLite (`state.db`, `0600`, schema v2) persistence for tasks, events, slot pool, and metrics |
-| `CastorAX` | macOS Accessibility driver for Gemini.app (cross-session PID discovery, mount resolution, zero-popup dispatch) |
-| `CastorDaemon` | `AF_UNIX` `CDP/1` server, `FSEvents` mailbox watcher, watchdog Auto-GC, and slot lifecycle orchestration |
-| `CastorMCP` | `UnixSocketClient`, 3-era `MCPServer`, CLI argument parser, LaunchAgent & agent setup managers |
-| `CastorUI` | SwiftUI + AppKit Console (`Tasks`, `Markdown`, `Model Picker`, `Sessions`, `Integrations`), Menu Bar `NSStatusItem`, and 2-step drag-to-Accessibility setup |
+| `CastorStore` | SQLite (`state.db`, `0600`, WAL, schema v2) persistence for tasks, events, sessions, and AX metrics |
+| `CastorAX` | macOS Accessibility driver for Gemini.app (PID discovery, connected-folder resolution, zero-popup dispatch, live model enumeration) |
+| `CastorDaemon` | `AF_UNIX` `CDP/1` server, `FSEvents` mailbox watcher, watchdog Auto-GC, and session lifecycle orchestration |
+| `CastorMCP` | `UnixSocketClient`, 3-era `MCPServer`, CLI argument parser, LaunchAgent & agent config managers |
+| `CastorUI` | SwiftUI + AppKit Console (Markdown renderer, Model Picker, Sessions, Integrations), monochrome Menu Bar icon, and 2-step drag-to-Accessibility setup |
 | `CastorCLI` | `castor` executable wiring CLI commands and `.app` GUI launch |
 
-## Everyday CLI Usage
+</details>
 
-```bash
-# Check daemon health, TCC trust, Gemini.app, socket & DB permissions
-castor doctor
+## What it does
 
-# Dispatch a reusable task (15-min followup reservation; auto-GC'd after expiry beyond 2 slots/mount)
-castor run --dir /path/to/repo --brief "Add unit tests for parser edge cases and run swift test"
+### Tasks, Markdown reports & live Model Picker
 
-# Dispatch a one-shot task and auto-delete the conversation upon completion
-castor run --dir /path/to/repo --ephemeral --brief "Summarize repo architecture in 5 bullets"
+Stop squinting at raw logs or copying file paths out of chat bubbles. Castor renders task results with native headings, aligned tables, blockquotes, and fenced code blocks with one-click copy, while hiding internal protocol wiring behind clean status labels and step-by-step activity.
 
-# Dispatch in background and watch live events
-castor run --dir /path/to/repo --brief "Audit SQLite indexes" --background
-castor watch
+<table>
+<tr>
+<td width="50%">
+<img src="assets/screenshots/console-newtask.png" alt="New Task composer with connected folder quick-picks and live Model Picker" />
+</td>
+<td width="50%">
+<img src="assets/screenshots/console-sessions.png" alt="Gemini Sessions view showing active, ready, and attention-flagged chats per folder" />
+</td>
+</tr>
+</table>
 
-# Follow up, steer mid-task, or cancel
-castor followup --conv-id <conv_id> --dir /path/to/repo --text "Also add a benchmark"
-castor steer <task_id> "Keep backwards compatibility with v1 config"
-castor cancel <task_id>
+| | |
+| :--- | :--- |
+| **Formatted Markdown + Raw toggle** | Headings, inline code, pipe tables, blockquotes, and copyable code blocks — plus a `Formatted \| Raw` switch when you need the original source |
+| **Live Model Picker** | Queries your running Gemini.app model tiers (`models.list` with 5-minute cache) and falls back cleanly to preset tiers (`Pro`, `Thinking`, `Fast`) |
+| **Live Guide & Follow-up** | Steer a running task mid-flight (**Guide**) or continue in the same Gemini chat within its 15-minute reservation window (**Follow-up**) |
+| **Session pool & Auto-GC** | Reuses mounted chats up to 15 turns, automatically prunes excess idle sessions beyond 2 per folder, or deletes immediately with **Auto-clean** (`--ephemeral`) |
+| **Collapse to Menu Bar** | Red close (`⌘W`), yellow minimize (`⌘M`), or the sidebar button fades Castor cleanly into a monochrome template Menu Bar icon with live active task count |
 
-# Inspect tasks, pool slots, and folder mounts
-castor status --include-finished
-castor pool status
-castor pool prune --keep 2 --dry-run
-castor mount resolve /path/to/repo
+### 2-step guided Accessibility & one-click editor wiring
+
+macOS Accessibility onboarding uses a live animated drag guide plus a Gemini-style non-activating floating panel docked beside **System Settings**, with one-click stale cache reset if you rebuild or upgrade from source.
+
+<table>
+<tr>
+<td width="50%">
+<img src="assets/screenshots/onboarding-accessibility.png" alt="2-step Accessibility setup with interactive drag-to-Settings stage" />
+</td>
+<td width="50%">
+<img src="assets/screenshots/console-integrations.png" alt="Integrations & System panel managing background service, permissions, connected folders, and AI editors" />
+</td>
+</tr>
+</table>
+
+## Everyday CLI
+
+```sh
+castor console                                # open Castor Console
+castor console --tab tasks --new-task         # jump straight to New Task
+castor status --include-finished              # list active and finished tasks
+castor pool status                            # inspect cached Gemini sessions
+castor pool prune --keep 2 --dry-run          # preview excess idle sessions
+castor mount resolve /path/to/repo            # check which Gemini root covers a folder
 ```
 
-### Daemon Auto-GC Environment Overrides
+<details>
+<summary><b>Background Auto-GC &amp; development environment variables</b></summary>
 
-When running `castor daemon`, background GC and slot limits can be tuned via environment variables:
+<br>
 
-- `CASTOR_AUTO_GC=0` — disable background slot pruning (enabled by default)
-- `CASTOR_AUTO_GC_KEEP=2` — idle slots kept per mounted folder (`2` by default)
-- `CASTOR_AUTO_GC_INTERVAL_SEC=300` — full excess-slot sweep interval in seconds (`300` by default)
-- `CASTOR_MAX_SLOT_TURNS=15` — retire & recycle a conversation after N turns (`15` by default; `0` disables)
-- `CASTOR_RESERVE_SEC=900` — followup reservation window after task completion in seconds (`900` / 15 min by default)
+- `CASTOR_AUTO_GC=0` — disable background session pruning (enabled by default)
+- `CASTOR_AUTO_GC_KEEP=2` — idle sessions kept per connected folder (`2` by default)
+- `CASTOR_AUTO_GC_INTERVAL_SEC=300` — excess-session sweep interval in seconds (`300` by default)
+- `CASTOR_MAX_SLOT_TURNS=15` — retire and recycle a conversation after N turns (`15` by default; `0` disables)
+- `CASTOR_RESERVE_SEC=900` — follow-up reservation window in seconds (`900` / 15 min by default)
 - `CASTOR_HOME=/tmp/castor-dev` — isolate `daemon.sock`, `state.db`, and `logs/` from your live installation
+- `swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing` — run all Swift Testing suites with Command Line Tools
+
+</details>
+
+## Privacy & Permissions
+
+Castor runs **100% locally** on your Mac with zero analytics, zero telemetry, and no external backend. Task files stay inside `<project>/.castor/tasks/` and `~/Library/Application Support/castor/` (`0700` directory, `0600` `daemon.sock` and `state.db`). Gemini.app can access only the workspace folders you explicitly authorize in **Gemini → Settings → Tasks → Connected Folders**.
 
 ## License
 
 [MIT](LICENSE)
+
+<br>
+
+<div align="center">
+
+<a href="https://star-history.com/#Cluas/castor&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Cluas/castor&type=Date&theme=dark">
+    <img src="https://api.star-history.com/svg?repos=Cluas/castor&type=Date" width="600" alt="Star history">
+  </picture>
+</a>
+
+</div>

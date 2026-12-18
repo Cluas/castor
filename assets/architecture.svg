@@ -1,0 +1,204 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 650" width="1120" height="650" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070A18" />
+      <stop offset="52%" stop-color="#0C1329" />
+      <stop offset="100%" stop-color="#080D1E" />
+    </linearGradient>
+
+    <radialGradient id="cyanGlow" cx="14%" cy="12%" r="52%">
+      <stop offset="0%" stop-color="#56DCFF" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#56DCFF" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="indigoGlow" cx="88%" cy="88%" r="54%">
+      <stop offset="0%" stop-color="#6B73FA" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#6B73FA" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="tccWash" cx="50%" cy="50%" r="65%">
+      <stop offset="0%" stop-color="#38D894" stop-opacity="0.09" />
+      <stop offset="55%" stop-color="#56DCFF" stop-opacity="0.05" />
+      <stop offset="100%" stop-color="#0A1024" stop-opacity="0" />
+    </radialGradient>
+
+    <linearGradient id="cardGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.068" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.032" />
+    </linearGradient>
+
+    <linearGradient id="daemonCardGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111C3B" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#0B132B" stop-opacity="0.92" />
+    </linearGradient>
+
+    <linearGradient id="accentCyanIndigo" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#56DCFF" />
+      <stop offset="100%" stop-color="#6B73FA" />
+    </linearGradient>
+
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#FFFFFF" fill-opacity="0.10" />
+    </pattern>
+
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#56DCFF" />
+    </marker>
+
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#38D894" />
+    </marker>
+  </defs>
+
+  <!-- Outer Obsidian Canvas -->
+  <rect x="0" y="0" width="1120" height="650" rx="20" fill="url(#bgGrad)" />
+  <rect x="0" y="0" width="1120" height="650" rx="20" fill="url(#cyanGlow)" />
+  <rect x="0" y="0" width="1120" height="650" rx="20" fill="url(#indigoGlow)" />
+  <rect x="0" y="0" width="1120" height="650" rx="20" fill="url(#dotGrid)" opacity="0.65" />
+  <rect x="0.75" y="0.75" width="1118.5" height="648.5" rx="19.5" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5" />
+
+  <!-- Header Bar -->
+  <g transform="translate(36, 24)">
+    <!-- Twin-star orbital emblem -->
+    <rect x="0" y="0" width="38" height="38" rx="10" fill="#101A3B" stroke="#56DCFF" stroke-opacity="0.35" stroke-width="1" />
+    <ellipse cx="19" cy="19" rx="11" ry="4.5" transform="rotate(-44 19 19)" stroke="#56DCFF" stroke-opacity="0.65" stroke-width="1.4" />
+    <path d="M12.5 20.5 L13.8 24.2 L17.5 25.5 L13.8 26.8 L12.5 30.5 L11.2 26.8 L7.5 25.5 L11.2 24.2 Z" fill="#56DCFF" />
+    <path d="M25.5 8.5 L26.5 11.4 L29.4 12.4 L26.5 13.4 L25.5 16.3 L24.5 13.4 L21.6 12.4 L24.5 11.4 Z" fill="#F2F6FF" />
+
+    <text x="52" y="17" fill="#F4F7FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="18" font-weight="700" letter-spacing="-0.2">Castor System Architecture</text>
+    <text x="52" y="34" fill="#95A4C6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="12" font-weight="500">Control-plane isolation, zero-popup Gemini automation, and structured file-mailbox execution</text>
+
+    <!-- Header Badges -->
+    <g transform="translate(698, 6)">
+      <rect x="0" y="0" width="102" height="26" rx="13" fill="#38D894" fill-opacity="0.12" stroke="#38D894" stroke-opacity="0.38" />
+      <circle cx="15" cy="13" r="3.5" fill="#38D894" />
+      <text x="26" y="17" fill="#8CF3C3" font-family="'SF Mono', Menlo, monospace" font-size="11" font-weight="600">Single-TCC</text>
+
+      <rect x="112" y="0" width="114" height="26" rx="13" fill="#56DCFF" fill-opacity="0.12" stroke="#56DCFF" stroke-opacity="0.38" />
+      <text x="169" y="17" text-anchor="middle" fill="#9CEBFF" font-family="'SF Mono', Menlo, monospace" font-size="11" font-weight="600">Zero-Popup AX</text>
+
+      <rect x="236" y="0" width="114" height="26" rx="13" fill="#6B73FA" fill-opacity="0.15" stroke="#6B73FA" stroke-opacity="0.45" />
+      <text x="293" y="17" text-anchor="middle" fill="#C4C9FF" font-family="'SF Mono', Menlo, monospace" font-size="11" font-weight="600">AF_UNIX + FS</text>
+    </g>
+  </g>
+
+  <line x1="36" y1="76" x2="1084" y2="76" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1" />
+
+  <!-- Layer 1 Label -->
+  <text x="38" y="98" fill="#7E8EB3" font-family="'SF Mono', Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="1.1">UNPRIVILEGED HOST CLIENTS · NO ACCESSIBILITY PERMISSION NEEDED</text>
+
+  <!-- Layer 1 Cards -->
+  <g transform="translate(36, 108)">
+    <!-- Card 1: Console -->
+    <rect x="0" y="0" width="336" height="84" rx="12" fill="url(#cardGrad)" stroke="#56DCFF" stroke-opacity="0.30" />
+    <rect x="14" y="14" width="6" height="20" rx="3" fill="#56DCFF" />
+    <text x="30" y="29" fill="#F5F8FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="14.5" font-weight="700">Castor Console &amp; Menu Bar</text>
+    <text x="30" y="49" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">Markdown reports, Model Picker, Sessions</text>
+    <text x="30" y="68" fill="#72C6E8" font-family="'SF Mono', Menlo, monospace" font-size="10.5">CastorUI · SwiftUI + AppKit · ⌘M Tray</text>
+
+    <!-- Card 2: AI Editors & MCP -->
+    <rect x="356" y="0" width="336" height="84" rx="12" fill="url(#cardGrad)" stroke="#6B73FA" stroke-opacity="0.35" />
+    <rect x="370" y="14" width="6" height="20" rx="3" fill="#6B73FA" />
+    <text x="386" y="29" fill="#F5F8FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="14.5" font-weight="700">AI Editors &amp; Host Agents</text>
+    <text x="386" y="49" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">Antigravity · Claude Code · Codex · Cursor</text>
+    <text x="386" y="68" fill="#B2B9FF" font-family="'SF Mono', Menlo, monospace" font-size="10.5">castor mcp · 3-Era JSON-RPC 2.0 (stdio)</text>
+
+    <!-- Card 3: CLI -->
+    <rect x="712" y="0" width="336" height="84" rx="12" fill="url(#cardGrad)" stroke="#FFFFFF" stroke-opacity="0.16" />
+    <rect x="726" y="14" width="6" height="20" rx="3" fill="#9DB0D4" />
+    <text x="742" y="29" fill="#F5F8FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="14.5" font-weight="700">Castor CLI</text>
+    <text x="742" y="49" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">Terminal runs, live watch, pool &amp; doctor</text>
+    <text x="742" y="68" fill="#9BA8C7" font-family="'SF Mono', Menlo, monospace" font-size="10.5">castor run / watch / followup / steer</text>
+  </g>
+
+  <!-- Connector Layer 1 -> Layer 2 -->
+  <path d="M204 192 L204 214 L560 214 L560 245" stroke="#56DCFF" stroke-opacity="0.45" stroke-width="1.5" marker-end="url(#arrowCyan)" />
+  <line x1="560" y1="192" x2="560" y2="214" stroke="#6B73FA" stroke-opacity="0.65" stroke-width="1.5" />
+  <path d="M916 192 L916 214 L560 214" stroke="#9BA8C7" stroke-opacity="0.40" stroke-width="1.5" />
+
+  <rect x="330" y="201" width="460" height="26" rx="13" fill="#0D1633" stroke="#56DCFF" stroke-opacity="0.42" stroke-width="1" />
+  <text x="560" y="218" text-anchor="middle" fill="#A7ECFF" font-family="'SF Mono', Menlo, monospace" font-size="11" font-weight="600">CDP/1 · NDJSON RPC + Event Stream · AF_UNIX (0600 daemon.sock)</text>
+
+  <!-- Layer 2: Single-TCC Boundary Container -->
+  <rect x="36" y="250" width="1048" height="174" rx="16" fill="url(#tccWash)" stroke="#38D894" stroke-opacity="0.52" stroke-width="1.25" stroke-dasharray="6 4" />
+
+  <!-- Single-TCC Boundary Pill Header -->
+  <rect x="54" y="238" width="540" height="24" rx="12" fill="#0B1B24" stroke="#38D894" stroke-opacity="0.55" stroke-width="1" />
+  <circle cx="70" cy="250" r="4" fill="#38D894" />
+  <text x="82" y="254" fill="#8CF3C3" font-family="'SF Mono', Menlo, monospace" font-size="10.5" font-weight="700" letter-spacing="0.4">SINGLE-TCC BOUNDARY · dev.castor.daemon INSIDE /Applications/Castor.app</text>
+
+  <!-- Layer 2 Internal Cards -->
+  <g transform="translate(56, 276)">
+    <!-- Supervisor & Pool -->
+    <rect x="0" y="0" width="322" height="128" rx="12" fill="url(#daemonCardGrad)" stroke="#56DCFF" stroke-opacity="0.28" />
+    <text x="18" y="26" fill="#56DCFF" font-family="'SF Mono', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8">ORCHESTRATION</text>
+    <text x="18" y="47" fill="#F4F7FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="14.5" font-weight="700">Task Supervisor &amp; Pool</text>
+    <text x="18" y="70" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• Queue, 15m follow-up TTL &amp; 15-turn retire</text>
+    <text x="18" y="90" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• Auto-GC &amp; --ephemeral cleanup</text>
+    <text x="18" y="110" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• Live model list cache &amp; fallback</text>
+
+    <!-- SQLite Store -->
+    <rect x="343" y="0" width="322" height="128" rx="12" fill="url(#daemonCardGrad)" stroke="#6B73FA" stroke-opacity="0.32" />
+    <text x="361" y="26" fill="#9DA4FF" font-family="'SF Mono', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8">PERSISTENCE</text>
+    <text x="361" y="47" fill="#F4F7FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="14.5" font-weight="700">SQLite Store (CastorStore)</text>
+    <text x="361" y="70" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• state.db (0600, WAL, schema v2)</text>
+    <text x="361" y="90" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• Atomic slot lease &amp; event timeline</text>
+    <text x="361" y="110" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• Crash recovery &amp; AX latency metrics</text>
+
+    <!-- CastorAX Engine -->
+    <rect x="686" y="0" width="322" height="128" rx="12" fill="url(#daemonCardGrad)" stroke="#38D894" stroke-opacity="0.35" />
+    <text x="704" y="26" fill="#38D894" font-family="'SF Mono', Menlo, monospace" font-size="10" font-weight="700" letter-spacing="0.8">ACCESSIBILITY DRIVER</text>
+    <text x="704" y="47" fill="#F4F7FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="14.5" font-weight="700">CastorAX Engine</text>
+    <text x="704" y="70" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• Zero-popup dispatch without focus theft</text>
+    <text x="704" y="90" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• Connected-folder bookmark resolution</text>
+    <text x="704" y="110" fill="#A9B7D6" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12">• Silent model selector &amp; auto-allow</text>
+  </g>
+
+  <!-- Connector Layer 2 <-> Layer 3 -->
+  <line x1="289" y1="424" x2="289" y2="486" stroke="#56DCFF" stroke-opacity="0.72" stroke-width="1.75" marker-end="url(#arrowCyan)" />
+  <rect x="144" y="440" width="290" height="26" rx="13" fill="#0D1633" stroke="#56DCFF" stroke-opacity="0.45" />
+  <text x="289" y="457" text-anchor="middle" fill="#9CEBFF" font-family="'SF Mono', Menlo, monospace" font-size="11" font-weight="600">AX Single-Line Prompt · CTP/1 Trigger</text>
+
+  <line x1="831" y1="486" x2="831" y2="429" stroke="#38D894" stroke-opacity="0.75" stroke-width="1.75" marker-end="url(#arrowEmerald)" />
+  <rect x="651" y="440" width="360" height="26" rx="13" fill="#0B1D1B" stroke="#38D894" stroke-opacity="0.45" />
+  <text x="831" y="457" text-anchor="middle" fill="#8CF3C3" font-family="'SF Mono', Menlo, monospace" font-size="11" font-weight="600">Darwin FSEvents · Atomic done.json + Nonce</text>
+
+  <!-- Horizontal handoff link between Gemini.app and File-Mailbox -->
+  <line x1="542" y1="548" x2="574" y2="548" stroke="#56DCFF" stroke-opacity="0.65" stroke-width="1.5" marker-end="url(#arrowCyan)" />
+
+  <!-- Layer 3 Cards -->
+  <g transform="translate(36, 490)">
+    <!-- Gemini.app -->
+    <rect x="0" y="0" width="506" height="122" rx="14" fill="url(#cardGrad)" stroke="#56DCFF" stroke-opacity="0.30" />
+    <rect x="16" y="18" width="42" height="42" rx="10" fill="#13254A" stroke="#56DCFF" stroke-opacity="0.35" />
+    <path d="M37 28 L39.5 36.5 L48 39 L39.5 41.5 L37 50 L34.5 41.5 L26 39 L34.5 36.5 Z" fill="#56DCFF" />
+    <text x="72" y="34" fill="#F4F7FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="15.5" font-weight="700">/Applications/Gemini.app (Task Mode)</text>
+    <text x="72" y="54" fill="#8CF3C3" font-family="'SF Mono', Menlo, monospace" font-size="11">Isolated Worker · Connected Workspace Roots Only</text>
+    <text x="18" y="84" fill="#B6C3DE" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5">Reads structured briefs, edits files, runs project checks, and streams</text>
+    <text x="18" y="103" fill="#B6C3DE" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12.5">Markdown reports + atomic receipts without occupying your foreground UI.</text>
+
+    <!-- File-Mailbox -->
+    <rect x="542" y="0" width="506" height="122" rx="14" fill="url(#cardGrad)" stroke="#38D894" stroke-opacity="0.32" />
+    <rect x="558" y="18" width="42" height="42" rx="10" fill="#0F2A26" stroke="#38D894" stroke-opacity="0.38" />
+    <rect x="568" y="29" width="22" height="19" rx="3" stroke="#38D894" stroke-width="1.6" />
+    <path d="M569 32 L579 40 L589 32" stroke="#38D894" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="614" y="34" fill="#F4F7FF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif" font-size="15.5" font-weight="700">Project File-Mailbox (.castor/tasks/&lt;id&gt;/)</text>
+    <text x="614" y="54" fill="#9CEBFF" font-family="'SF Mono', Menlo, monospace" font-size="11">Anti-Crosstalk Nonce Handshake · Zero Multiline Paste</text>
+
+    <!-- File chips -->
+    <rect x="560" y="74" width="84" height="28" rx="6" fill="#0B132B" stroke="#56DCFF" stroke-opacity="0.32" />
+    <text x="602" y="92" text-anchor="middle" fill="#A7ECFF" font-family="'SF Mono', Menlo, monospace" font-size="11">task.json</text>
+
+    <rect x="652" y="74" width="80" height="28" rx="6" fill="#0B132B" stroke="#56DCFF" stroke-opacity="0.32" />
+    <text x="692" y="92" text-anchor="middle" fill="#A7ECFF" font-family="'SF Mono', Menlo, monospace" font-size="11">brief.md</text>
+
+    <rect x="740" y="74" width="96" height="28" rx="6" fill="#0B132B" stroke="#6B73FA" stroke-opacity="0.36" />
+    <text x="788" y="92" text-anchor="middle" fill="#C4C9FF" font-family="'SF Mono', Menlo, monospace" font-size="11">inbox.jsonl</text>
+
+    <rect x="844" y="74" width="88" height="28" rx="6" fill="#0B132B" stroke="#38D894" stroke-opacity="0.36" />
+    <text x="888" y="92" text-anchor="middle" fill="#8CF3C3" font-family="'SF Mono', Menlo, monospace" font-size="11">result.md</text>
+
+    <rect x="940" y="74" width="90" height="28" rx="6" fill="#0B1D1B" stroke="#38D894" stroke-opacity="0.48" />
+    <text x="985" y="92" text-anchor="middle" fill="#8CF3C3" font-family="'SF Mono', Menlo, monospace" font-size="11" font-weight="600">done.json</text>
+  </g>
+</svg>
