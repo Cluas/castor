@@ -47,6 +47,7 @@ public enum CLICommand: Sendable, Equatable {
     case setupAgent(agent: AgentTarget, binaryPath: String?, dryRun: Bool)
     case doctor(dryRun: Bool, json: Bool)
     case onboard(step: Int?, noOpenSettings: Bool, snapshotPath: String?, hud: Bool = false)
+    case console(tab: String?, snapshotPath: String?, showNewTask: Bool = false)
 }
 
 public enum CLIParseError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -124,6 +125,9 @@ public enum CLIParser {
 
       onboard [--step <1|2>] [--no-open-settings] [--snapshot <path>] [--hud]
           Launch the interactive Castor setup window (drag-to-Accessibility & agent setup).
+
+      console [--tab <tasks|pool|integrations>] [--new-task] [--snapshot <path>]
+          Launch the Castor Console control center (or render a UI snapshot).
     """
 
     public static func parse(_ args: [String]) throws -> CLICommand {
@@ -168,6 +172,8 @@ public enum CLIParser {
             return try parseDoctor(rest)
         case "onboard", "setup-gui":
             return try parseOnboard(rest)
+        case "console", "ui":
+            return try parseConsole(rest)
         default:
             throw CLIParseError.unknownCommand(first)
         }
@@ -675,6 +681,31 @@ public enum CLIParser {
             i += 1
         }
         return .onboard(step: step, noOpenSettings: noOpenSettings, snapshotPath: snapshotPath, hud: hud)
+    }
+
+    private static func parseConsole(_ args: [String]) throws -> CLICommand {
+        var tab: String?
+        var snapshotPath: String?
+        var showNewTask = false
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--tab":
+                let raw = try nextValue(args, index: &i, flag: "--tab")
+                guard ["tasks", "pool", "integrations"].contains(raw) else {
+                    throw CLIParseError.invalidArgument("--tab must be tasks, pool, or integrations, got '\(raw)'")
+                }
+                tab = raw
+            case "--snapshot":
+                snapshotPath = try nextValue(args, index: &i, flag: "--snapshot")
+            case "--new-task":
+                showNewTask = true
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for console")
+            }
+            i += 1
+        }
+        return .console(tab: tab, snapshotPath: snapshotPath, showNewTask: showNewTask)
     }
 
     // MARK: - Primitive Helpers

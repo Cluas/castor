@@ -40,6 +40,7 @@ public final class OnboardingViewModel: ObservableObject {
 
     public var onOpenSettingsRequested: (() -> Void)?
     public var onAccessibilityGranted: (() -> Void)?
+    public var onOnboardingCompleted: (() -> Void)?
 
     private var tccPollTimer: Timer?
     private var appActiveObserver: NSObjectProtocol?

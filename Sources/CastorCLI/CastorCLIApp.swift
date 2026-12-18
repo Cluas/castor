@@ -466,7 +466,7 @@ func runCLI(args: [String]) async -> Int32 {
         case .doctor(let dryRun, let json):
             return await runDoctor(dryRun: dryRun, json: json)
 
-        case .onboard:
+        case .onboard, .console:
             // Handled synchronously before entering async Task.
             return 0
         }
@@ -492,9 +492,33 @@ enum CastorCLIApp {
         // Run GUI directly on the C main thread so NSApp.run() does not occupy Swift's MainActor executor.
         if args.isEmpty && launchedFromAppBundle {
             MainActor.assumeIsolated {
-                CastorOnboardingApp.run(initialStep: 0, autoOpenSettings: true)
+                CastorConsoleApp.run()
             }
             Darwin.exit(0)
+        }
+
+        if let first = args.first, first == "console" || first == "ui" {
+            do {
+                let cmd = try CLIParser.parse(args)
+                if case .console(let tabRaw, let snapshotPath, let showNewTask) = cmd {
+                    let tab = tabRaw.flatMap { ConsoleStore.ConsoleTab(rawValue: $0) } ?? .tasks
+                    if let snapshotPath {
+                        let outURL = URL(fileURLWithPath: CastorPaths.canonicalPath(snapshotPath), isDirectory: false)
+                        try MainActor.assumeIsolated {
+                            try CastorConsoleApp.renderConsoleSnapshot(to: outURL, tab: tab, showNewTask: showNewTask)
+                        }
+                        print(outURL.path)
+                        Darwin.exit(0)
+                    }
+                    MainActor.assumeIsolated {
+                        CastorConsoleApp.run(initialTab: tab, openNewTask: showNewTask)
+                    }
+                    Darwin.exit(0)
+                }
+            } catch {
+                printStderr("Error: \(error)")
+                Darwin.exit(2)
+            }
         }
 
         if let first = args.first, first == "onboard" || first == "setup-gui" {

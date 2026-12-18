@@ -1016,7 +1016,11 @@ public struct OnboardingView: View {
                     }
 
                     CastorActionButton("Done", icon: "checkmark", style: .emerald) {
-                        NSApp.terminate(nil)
+                        if let done = viewModel.onOnboardingCompleted {
+                            done()
+                        } else {
+                            NSApp.terminate(nil)
+                        }
                     }
                 } else {
                     CastorActionButton(
