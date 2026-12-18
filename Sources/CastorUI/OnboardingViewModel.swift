@@ -56,10 +56,16 @@ public final class OnboardingViewModel: ObservableObject {
         return "Signed in (\(alias))"
     }
 
+    public var canAdvanceFromAccessibility: Bool {
+        isSnapshot || tccTrusted
+    }
+
     public init(initialStep: Int = 0, isSnapshot: Bool = false) {
-        self.currentStep = max(0, min(2, initialStep))
+        let trusted = AXIsProcessTrusted()
+        let clampedStep = max(0, min(1, initialStep))
+        self.currentStep = (isSnapshot || trusted) ? clampedStep : 0
         self.isSnapshot = isSnapshot
-        self.tccTrusted = AXIsProcessTrusted()
+        self.tccTrusted = trusted
         self.bundleIdentifier = Bundle.main.bundleIdentifier ?? "dev.castor.app"
 
         let fm = FileManager.default
@@ -84,6 +90,21 @@ public final class OnboardingViewModel: ObservableObject {
 
         detectAgents()
         refreshSystemState()
+    }
+
+    public func goToStep(_ step: Int) {
+        let clamped = max(0, min(1, step))
+        if clamped == 1 && !canAdvanceFromAccessibility {
+            return
+        }
+        currentStep = clamped
+        if clamped == 1 {
+            refreshSystemState()
+        }
+    }
+
+    public func continueFromAccessibility() {
+        goToStep(1)
     }
 
     public func updateTCCStatus() {

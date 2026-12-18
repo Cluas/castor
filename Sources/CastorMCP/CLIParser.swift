@@ -122,7 +122,7 @@ public enum CLIParser {
       doctor [--dry-run] [--json]
           Check daemon health, TCC accessibility trust, Gemini.app, and socket permissions.
 
-      onboard [--step <1|2|3>] [--no-open-settings] [--snapshot <path>]
+      onboard [--step <1|2>] [--no-open-settings] [--snapshot <path>]
           Launch the interactive Castor setup window (drag-to-Accessibility & agent setup).
     """
 
@@ -658,8 +658,8 @@ public enum CLIParser {
             case "--step":
                 let raw = try nextValue(args, index: &i, flag: "--step")
                 let parsed = try parsePositiveInt(raw, flag: "--step")
-                guard parsed >= 1 && parsed <= 3 else {
-                    throw CLIParseError.invalidArgument("--step must be 1, 2, or 3, got '\(raw)'")
+                guard parsed >= 1 && parsed <= 2 else {
+                    throw CLIParseError.invalidArgument("--step must be 1 or 2, got '\(raw)'")
                 }
                 step = parsed
             case "--no-open-settings":

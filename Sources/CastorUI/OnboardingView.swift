@@ -39,15 +39,13 @@ public struct OnboardingView: View {
                     switch viewModel.currentStep {
                     case 0:
                         accessibilityStep
-                    case 1:
-                        workspaceStep
                     default:
                         installStep
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 30)
-                .padding(.vertical, 22)
+                .padding(.vertical, 18)
 
                 Rectangle()
                     .fill(Color.white.opacity(0.07))
@@ -120,23 +118,21 @@ public struct OnboardingView: View {
                 )
             }
 
-            // Centered connected 3-step stepper
-            HStack(spacing: 6) {
+            // Centered connected 2-step stepper
+            HStack(spacing: 8) {
                 stepperNode(index: 0, label: "Accessibility")
-                stepperConnector(active: viewModel.currentStep >= 1)
-                stepperNode(index: 1, label: "Workspace")
-                stepperConnector(active: viewModel.currentStep >= 2)
-                stepperNode(index: 2, label: "Agents")
+                stepperConnector(active: viewModel.currentStep >= 1 || (!viewModel.isSnapshot && viewModel.tccTrusted))
+                stepperNode(index: 1, label: "Setup & Agents")
             }
         }
     }
 
     private func stepperNode(index: Int, label: String) -> some View {
         let isCurrent = viewModel.currentStep == index
-        let isCompleted = index < viewModel.currentStep || (index == 0 && !viewModel.isSnapshot && viewModel.tccTrusted)
+        let isLocked = index == 1 && !viewModel.tccTrusted && !(viewModel.isSnapshot && viewModel.currentStep == 1)
+        let isCompleted = index == 0 && (viewModel.tccTrusted || (viewModel.isSnapshot && viewModel.currentStep == 1))
         return Button {
-            viewModel.currentStep = index
-            if index == 1 { viewModel.refreshSystemState() }
+            viewModel.goToStep(index)
         } label: {
             HStack(spacing: 6) {
                 ZStack {
@@ -144,19 +140,23 @@ public struct OnboardingView: View {
                         .fill(
                             isCurrent
                                 ? CastorPalette.cyanGlow.opacity(0.22)
-                                : (isCompleted ? CastorPalette.emerald.opacity(0.20) : Color.white.opacity(0.07))
+                                : (isCompleted ? CastorPalette.emerald.opacity(0.20) : Color.white.opacity(isLocked ? 0.04 : 0.07))
                         )
                         .frame(width: 19, height: 19)
                         .overlay(
                             Circle().strokeBorder(
                                 isCurrent
                                     ? CastorPalette.cyanGlow.opacity(0.85)
-                                    : (isCompleted ? CastorPalette.emerald.opacity(0.75) : Color.white.opacity(0.16)),
+                                    : (isCompleted ? CastorPalette.emerald.opacity(0.75) : Color.white.opacity(isLocked ? 0.11 : 0.16)),
                                 lineWidth: 1
                             )
                         )
 
-                    if isCompleted && !isCurrent {
+                    if isLocked {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.40))
+                    } else if isCompleted && !isCurrent {
                         Image(systemName: "checkmark")
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(CastorPalette.emerald)
@@ -169,7 +169,7 @@ public struct OnboardingView: View {
 
                 Text(label)
                     .font(.system(size: 11.5, weight: isCurrent ? .semibold : .medium))
-                    .foregroundStyle(isCurrent ? .white : .white.opacity(0.62))
+                    .foregroundStyle(isCurrent ? .white : .white.opacity(isLocked ? 0.35 : 0.62))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -181,12 +181,13 @@ public struct OnboardingView: View {
             )
         }
         .buttonStyle(.plain)
+        .disabled(isLocked)
     }
 
     private func stepperConnector(active: Bool) -> some View {
         RoundedRectangle(cornerRadius: 1)
             .fill(active ? CastorPalette.cyanGlow.opacity(0.55) : Color.white.opacity(0.14))
-            .frame(width: 22, height: 1.5)
+            .frame(width: 36, height: 1.5)
     }
 
     // MARK: - Step 1: Accessibility Drag-to-Settings Hero
@@ -209,7 +210,7 @@ public struct OnboardingView: View {
 
             dragGuideStage
                 .frame(maxWidth: .infinity)
-                .frame(height: 222)
+                .frame(height: 226)
 
             HStack(spacing: 10) {
                 if isGrantedPreview {
@@ -251,15 +252,39 @@ public struct OnboardingView: View {
                     viewModel.revealAppInFinder()
                 }
 
-                CastorActionButton("Open System Settings", icon: "gearshape.fill", style: .primary) {
+                CastorActionButton("Open System Settings", icon: "gearshape.fill", style: isGrantedPreview ? .glass : .primary) {
                     viewModel.openAccessibilitySettings()
                 }
             }
 
-            if !isGrantedPreview {
+            if isGrantedPreview {
+                permissionReadyStrip
+            } else {
                 stalePermissionRecoveryBar
             }
         }
+    }
+
+    private var permissionReadyStrip: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(CastorPalette.emerald)
+
+            Text("Permission verified — continue to install the LaunchAgent and host agent bridges.")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.white.opacity(0.84))
+                .lineLimit(1)
+
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(CastorPalette.emerald.opacity(0.10))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(CastorPalette.emerald.opacity(0.32), lineWidth: 1))
+        )
     }
 
     private var stalePermissionRecoveryBar: some View {
@@ -370,7 +395,9 @@ public struct OnboardingView: View {
                         RoundedRectangle(cornerRadius: 18, style: .continuous)
                             .strokeBorder(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(0.24), Color.white.opacity(0.06)],
+                                    colors: previewTrusted
+                                        ? [CastorPalette.emerald.opacity(0.45), Color.white.opacity(0.08)]
+                                        : [Color.white.opacity(0.24), Color.white.opacity(0.06)],
                                     startPoint: .topLeading,
                                     endPoint: .bottomTrailing
                                 ),
@@ -415,18 +442,18 @@ public struct OnboardingView: View {
                             .foregroundStyle(.white)
 
                         HStack(spacing: 5) {
-                            Image(systemName: viewModel.isDraggingApp ? "arrow.up.right" : "hand.draw.fill")
+                            Image(systemName: previewTrusted ? "checkmark.seal.fill" : (viewModel.isDraggingApp ? "arrow.up.right" : "hand.draw.fill"))
                                 .font(.system(size: 9.5, weight: .semibold))
-                            Text(viewModel.isDraggingApp ? "Drop in Settings" : "Drag onto Settings")
+                            Text(previewTrusted ? "Verified" : (viewModel.isDraggingApp ? "Drop in Settings" : "Drag onto Settings"))
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
-                        .foregroundStyle(CastorPalette.cyanGlow)
+                        .foregroundStyle(previewTrusted ? CastorPalette.emerald : CastorPalette.cyanGlow)
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
                         .background(
                             Capsule()
-                                .fill(CastorPalette.cyanGlow.opacity(0.14))
-                                .overlay(Capsule().strokeBorder(CastorPalette.cyanGlow.opacity(0.35), lineWidth: 0.75))
+                                .fill((previewTrusted ? CastorPalette.emerald : CastorPalette.cyanGlow).opacity(0.14))
+                                .overlay(Capsule().strokeBorder((previewTrusted ? CastorPalette.emerald : CastorPalette.cyanGlow).opacity(0.35), lineWidth: 0.75))
                         )
                     }
                     .frame(width: 162)
@@ -449,16 +476,20 @@ public struct OnboardingView: View {
                             }
                             .stroke(
                                 LinearGradient(
-                                    colors: [CastorPalette.cyanGlow.opacity(0.42), CastorPalette.indigoGlow.opacity(0.70)],
+                                    colors: previewTrusted
+                                        ? [CastorPalette.emerald.opacity(0.65), CastorPalette.emerald.opacity(0.85)]
+                                        : [CastorPalette.cyanGlow.opacity(0.42), CastorPalette.indigoGlow.opacity(0.70)],
                                     startPoint: .leading,
                                     endPoint: .trailing
                                 ),
-                                style: StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [5, 5])
+                                style: previewTrusted
+                                    ? StrokeStyle(lineWidth: 2.2, lineCap: .round)
+                                    : StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [5, 5])
                             )
 
                             Image(systemName: "arrowtriangle.right.fill")
                                 .font(.system(size: 11))
-                                .foregroundStyle(CastorPalette.cyanGlow.opacity(0.85))
+                                .foregroundStyle((previewTrusted ? CastorPalette.emerald : CastorPalette.cyanGlow).opacity(0.85))
                                 .position(x: endX - 1, y: midY - 1)
 
                             if !previewTrusted && !viewModel.isDraggingApp {
@@ -600,181 +631,12 @@ public struct OnboardingView: View {
             }
     }
 
-    // MARK: - Step 2: Gemini.app Workspace (Glass Bento Grid)
-
-    private var workspaceStep: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Gemini.app Workspace Access")
-                    .font(.system(size: 21, weight: .bold))
-                    .tracking(-0.3)
-                    .foregroundStyle(.white)
-                Text("Castor reuses folders already authorized under Gemini.app → Settings → Tasks → Connected Folders.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.white.opacity(0.68))
-            }
-
-            HStack(spacing: 12) {
-                bentoStatusCard(
-                    title: "Gemini.app",
-                    value: viewModel.geminiInstalled ? (viewModel.geminiRunning ? "Running" : "Installed") : "Not Found",
-                    icon: "sparkles",
-                    tint: CastorPalette.cyanGlow,
-                    ok: viewModel.geminiInstalled
-                )
-                bentoStatusCard(
-                    title: "Gemini Profile",
-                    value: viewModel.profileDisplayName,
-                    icon: "person.crop.circle.fill",
-                    tint: CastorPalette.indigoGlow,
-                    ok: viewModel.activeUserAlias != nil
-                )
-                bentoStatusCard(
-                    title: "Authorized Roots",
-                    value: "\(viewModel.connectedFolders.count) Mounted",
-                    icon: "folder.badge.gearshape",
-                    tint: CastorPalette.emerald,
-                    ok: !viewModel.connectedFolders.isEmpty
-                )
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Connected Folder Scope")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
-                    Spacer()
-                    Text("Subdirectories inherit parent mounts automatically")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.45))
-                }
-
-                if viewModel.connectedFolders.isEmpty {
-                    HStack(spacing: 10) {
-                        Image(systemName: "folder.badge.questionmark")
-                            .font(.system(size: 15))
-                            .foregroundStyle(CastorPalette.amber)
-                        Text("No connected folders detected yet. Open Gemini.app Settings → Tasks and connect your code root (e.g. ~/code).")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.78))
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(CastorPalette.amber.opacity(0.10))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(CastorPalette.amber.opacity(0.32), lineWidth: 1))
-                    )
-                } else {
-                    VStack(spacing: 8) {
-                        ForEach(Array(viewModel.connectedFolders.prefix(4)), id: \.self) { folder in
-                            HStack(spacing: 10) {
-                                Image(systemName: "folder.fill")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(CastorPalette.cyanGlow)
-                                    .frame(width: 26, height: 26)
-                                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(CastorPalette.cyanGlow.opacity(0.13)))
-
-                                Text(tildePath(folder))
-                                    .font(.system(size: 12.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(.white.opacity(0.92))
-                                    .lineLimit(1)
-
-                                Spacer()
-
-                                Text("Mounted")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(CastorPalette.emerald)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 3)
-                                    .background(Capsule().fill(CastorPalette.emerald.opacity(0.14)))
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(
-                                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                    .fill(CastorPalette.cardFill)
-                                    .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(CastorPalette.cardBorder, lineWidth: 1))
-                            )
-                        }
-                        if viewModel.connectedFolders.count > 4 {
-                            Text("+\(viewModel.connectedFolders.count - 4) more folder(s)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.white.opacity(0.55))
-                                .padding(.leading, 4)
-                        }
-                    }
-                }
-            }
-
-            Spacer()
-
-            HStack(spacing: 10) {
-                CastorActionButton("Refresh", icon: "arrow.clockwise", style: .glass) {
-                    viewModel.refreshSystemState()
-                }
-
-                CastorActionButton("Open Gemini.app", icon: "sparkles", style: .primary) {
-                    viewModel.openGeminiApp()
-                }
-
-                Spacer()
-            }
-        }
-    }
-
-    private func bentoStatusCard(title: String, value: String, icon: String, tint: Color, ok: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .frame(width: 28, height: 28)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint.opacity(0.16)))
-
-                Spacer()
-
-                Circle()
-                    .fill(ok ? CastorPalette.emerald : CastorPalette.amber)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: (ok ? CastorPalette.emerald : CastorPalette.amber).opacity(0.65), radius: 4)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.white.opacity(0.56))
-                Text(value)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .fill(CastorPalette.cardFill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.18), Color.white.opacity(0.06)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                )
-        )
-    }
-
-    // MARK: - Step 3: LaunchAgent, CLI & Host Agents
+    // MARK: - Step 2: Setup & Host Agents
 
     private var installStep: some View {
-        VStack(alignment: .leading, spacing: 15) {
+        VStack(alignment: .leading, spacing: 11) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Daemon & Host Agent Integrations")
+                Text("Activate Daemon & Host Agents")
                     .font(.system(size: 21, weight: .bold))
                     .tracking(-0.3)
                     .foregroundStyle(.white)
@@ -782,6 +644,8 @@ public struct OnboardingView: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.68))
             }
+
+            environmentReadinessStrip
 
             // Runtime services toggles
             HStack(spacing: 12) {
@@ -801,9 +665,15 @@ public struct OnboardingView: View {
 
             // Host agents 2x2 Bento grid
             VStack(alignment: .leading, spacing: 8) {
-                Text("Configure Host Agents (MCP + castor-host Skill)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.72))
+                HStack {
+                    Text("Host Agent Bridges (MCP + castor-host Skill)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.74))
+                    Spacer()
+                    Text("\(viewModel.selectedAgents.count) of 4 selected")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(CastorPalette.cyanGlow.opacity(0.82))
+                }
 
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                     agentCard(.antigravity, title: "Antigravity CLI", configPath: "~/.gemini/config/mcp_config.json", icon: "sparkles", tint: CastorPalette.cyanGlow)
@@ -820,10 +690,10 @@ public struct OnboardingView: View {
                     Text(err)
                         .lineLimit(2)
                 }
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(Color(red: 1.0, green: 0.45, blue: 0.45))
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -836,10 +706,10 @@ public struct OnboardingView: View {
                     Text(msg)
                         .lineLimit(2)
                 }
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(viewModel.installDone ? CastorPalette.emerald : CastorPalette.cyanGlow)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -851,51 +721,144 @@ public struct OnboardingView: View {
                 )
             }
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            // Quickstart command strip + Install CTA
-            HStack(spacing: 12) {
-                HStack(spacing: 8) {
-                    Text("$")
-                        .foregroundStyle(CastorPalette.cyanGlow)
-                    Text("castor doctor && castor run --dir ~/code/x --ephemeral \"...\"")
-                        .foregroundStyle(.white.opacity(0.80))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button {
-                        viewModel.copyQuickstartCommand()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: viewModel.copiedQuickstart ? "checkmark" : "doc.on.doc")
-                            Text(viewModel.copiedQuickstart ? "Copied" : "Copy")
-                        }
-                        .font(.system(size: 10.5, weight: .semibold, design: .default))
-                        .foregroundStyle(viewModel.copiedQuickstart ? CastorPalette.emerald : .white.opacity(0.75))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
+            // Full-width Quickstart command strip
+            HStack(spacing: 8) {
+                Text("$")
+                    .foregroundStyle(CastorPalette.cyanGlow)
+                Text("castor doctor && castor run --dir ~/code/x --ephemeral \"Summarize README.md\"")
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 6)
+                Button {
+                    viewModel.copyQuickstartCommand()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: viewModel.copiedQuickstart ? "checkmark" : "doc.on.doc")
+                        Text(viewModel.copiedQuickstart ? "Copied" : "Copy")
                     }
-                    .buttonStyle(.plain)
+                    .font(.system(size: 10.5, weight: .semibold, design: .default))
+                    .foregroundStyle(viewModel.copiedQuickstart ? CastorPalette.emerald : .white.opacity(0.80))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.white.opacity(0.09)))
                 }
-                .font(.system(size: 11, design: .monospaced))
-                .padding(.leading, 12)
-                .padding(.trailing, 8)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.black.opacity(0.35))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
-                )
-
-                CastorActionButton(
-                    viewModel.isInstalling ? "Installing..." : (viewModel.installDone ? "Re-run Setup" : "Install & Activate"),
-                    icon: viewModel.installDone ? "checkmark.circle.fill" : "bolt.fill",
-                    style: .primary,
-                    disabled: viewModel.isInstalling
-                ) {
-                    viewModel.installAndActivate()
-                }
+                .buttonStyle(.plain)
             }
+            .font(.system(size: 11, design: .monospaced))
+            .padding(.leading, 12)
+            .padding(.trailing, 8)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.black.opacity(0.35))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Color.white.opacity(0.09), lineWidth: 1))
+            )
+        }
+    }
+
+    private var environmentReadinessStrip: some View {
+        let geminiState = viewModel.geminiInstalled ? (viewModel.geminiRunning ? "Running" : "Installed") : "Not Found"
+        let foldersCount = viewModel.connectedFolders.count
+        let foldersText = "\(foldersCount) Folder\(foldersCount == 1 ? "" : "s") Mounted"
+        let foldersTooltip = viewModel.connectedFolders.isEmpty
+            ? "Connect folders in Gemini.app → Settings → Tasks → Connected Folders"
+            : viewModel.connectedFolders.map(tildePath).joined(separator: "\n")
+
+        return HStack(spacing: 10) {
+            readinessPill(
+                label: "Gemini.app",
+                value: geminiState,
+                ok: viewModel.geminiInstalled
+            )
+
+            readinessDivider
+
+            readinessPill(
+                label: nil,
+                value: viewModel.profileDisplayName,
+                ok: viewModel.activeUserAlias != nil
+            )
+
+            readinessDivider
+
+            readinessPill(
+                label: nil,
+                value: foldersText,
+                ok: foldersCount > 0
+            )
+            .help(foldersTooltip)
+
+            Spacer(minLength: 6)
+
+            if !viewModel.geminiInstalled || viewModel.connectedFolders.isEmpty {
+                Button {
+                    viewModel.openGeminiApp()
+                } label: {
+                    Text("Open Gemini")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(CastorPalette.amber)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule()
+                                .fill(CastorPalette.amber.opacity(0.12))
+                                .overlay(Capsule().strokeBorder(CastorPalette.amber.opacity(0.35), lineWidth: 0.75))
+                        )
+                }
+                .buttonStyle(CastorPressButtonStyle())
+            }
+
+            Button {
+                viewModel.refreshSystemState()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.72))
+                    .frame(width: 24, height: 24)
+                    .background(
+                        Circle()
+                            .fill(Color.white.opacity(0.07))
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 0.75))
+                    )
+            }
+            .buttonStyle(CastorPressButtonStyle())
+            .help("Refresh Gemini environment status")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(CastorPalette.cardFill)
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(CastorPalette.cardBorder, lineWidth: 1))
+        )
+    }
+
+    private var readinessDivider: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.11))
+            .frame(width: 1, height: 14)
+    }
+
+    private func readinessPill(label: String?, value: String, ok: Bool) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(ok ? CastorPalette.emerald : CastorPalette.amber)
+                .frame(width: 6.5, height: 6.5)
+                .shadow(color: (ok ? CastorPalette.emerald : CastorPalette.amber).opacity(0.55), radius: 3)
+
+            if let label {
+                Text(label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.white.opacity(0.55))
+            }
+
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.90))
+                .lineLimit(1)
         }
     }
 
@@ -936,7 +899,7 @@ public struct OnboardingView: View {
                     }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(CastorPalette.cardFill)
@@ -995,7 +958,7 @@ public struct OnboardingView: View {
                     .foregroundStyle(checked ? CastorPalette.cyanGlow : .white.opacity(0.26))
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(checked ? Color.white.opacity(0.065) : Color.white.opacity(0.03))
@@ -1011,29 +974,57 @@ public struct OnboardingView: View {
     // MARK: - Footer
 
     private var footerBar: some View {
-        HStack {
-            if viewModel.currentStep > 0 {
-                CastorActionButton("Back", icon: "chevron.left", style: .glass) {
-                    viewModel.currentStep -= 1
+        let canContinue = !viewModel.isSnapshot && viewModel.tccTrusted
+        return HStack(spacing: 10) {
+            if viewModel.currentStep == 0 {
+                HStack(spacing: 6) {
+                    if !canContinue {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                    Text(
+                        canContinue
+                            ? "Only the single LaunchAgent holds Accessibility — your terminals stay untouched."
+                            : "Grant Accessibility permission above to unlock Setup & Agents."
+                    )
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(canContinue ? 0.54 : 0.52))
+                }
+
+                Spacer()
+
+                if canContinue {
+                    CastorActionButton("Continue", icon: "arrow.right", style: .primary) {
+                        viewModel.continueFromAccessibility()
+                    }
+                } else {
+                    CastorActionButton("Continue", icon: "lock.fill", style: .glass, disabled: true) {}
                 }
             } else {
-                Text("Only the single LaunchAgent holds Accessibility permission — your terminals stay untouched.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.white.opacity(0.50))
-            }
-
-            Spacer()
-
-            if viewModel.currentStep < 2 {
-                CastorActionButton("Next", icon: "chevron.right", style: .primary) {
-                    viewModel.currentStep += 1
-                    if viewModel.currentStep == 1 {
-                        viewModel.refreshSystemState()
-                    }
+                CastorActionButton("Back", icon: "chevron.left", style: .glass) {
+                    viewModel.goToStep(0)
                 }
-            } else if viewModel.installDone {
-                CastorActionButton("Done", icon: "checkmark", style: .emerald) {
-                    NSApp.terminate(nil)
+
+                Spacer()
+
+                if viewModel.installDone {
+                    CastorActionButton("Re-run Setup", icon: "arrow.clockwise", style: .glass, disabled: viewModel.isInstalling) {
+                        viewModel.installAndActivate()
+                    }
+
+                    CastorActionButton("Done", icon: "checkmark", style: .emerald) {
+                        NSApp.terminate(nil)
+                    }
+                } else {
+                    CastorActionButton(
+                        viewModel.isInstalling ? "Installing..." : "Install & Activate",
+                        icon: viewModel.isInstalling ? "clock.arrow.circlepath" : "bolt.fill",
+                        style: .primary,
+                        disabled: viewModel.isInstalling
+                    ) {
+                        viewModel.installAndActivate()
+                    }
                 }
             }
         }

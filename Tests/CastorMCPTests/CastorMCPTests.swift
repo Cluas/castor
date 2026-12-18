@@ -736,7 +736,7 @@ struct CLISetupTests {
             .onboard(step: nil, noOpenSettings: false, snapshotPath: "/tmp/snap.png"))
 
         #expect(throws: CLIParseError.self) {
-            _ = try CLIParser.parse(["onboard", "--step", "4"])
+            _ = try CLIParser.parse(["onboard", "--step", "3"])
         }
 
         #expect(throws: CLIParseError.self) {
