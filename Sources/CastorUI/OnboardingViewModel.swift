@@ -32,6 +32,22 @@ public final class OnboardingViewModel: ObservableObject {
     public let isSnapshot: Bool
 
     private var tccPollTimer: Timer?
+    private var appActiveObserver: NSObjectProtocol?
+    private var tccDistributedObserver: NSObjectProtocol?
+
+    public var profileDisplayName: String {
+        guard let alias = activeUserAlias?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !alias.isEmpty else {
+            return "Not signed in"
+        }
+        if alias.lowercased().hasPrefix("user") {
+            let suffix = String(alias.dropFirst(4))
+            if !suffix.isEmpty, Int(suffix) != nil {
+                return "Profile \(suffix) (\(alias))"
+            }
+        }
+        return "Signed in (\(alias))"
+    }
 
     public init(initialStep: Int = 0, isSnapshot: Bool = false) {
         self.currentStep = max(0, min(2, initialStep))
@@ -60,14 +76,48 @@ public final class OnboardingViewModel: ObservableObject {
         refreshSystemState()
     }
 
+    public func updateTCCStatus() {
+        let nowTrusted = AXIsProcessTrusted()
+        if nowTrusted != tccTrusted {
+            tccTrusted = nowTrusted
+        }
+    }
+
     public func startPollingTCC() {
-        guard !isSnapshot, tccPollTimer == nil else { return }
-        tccPollTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let nowTrusted = AXIsProcessTrusted()
-                if nowTrusted != self.tccTrusted {
-                    self.tccTrusted = nowTrusted
+        guard !isSnapshot else { return }
+
+        if tccPollTimer == nil {
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updateTCCStatus()
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            tccPollTimer = timer
+        }
+
+        if appActiveObserver == nil {
+            appActiveObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updateTCCStatus()
+                }
+            }
+        }
+
+        if tccDistributedObserver == nil {
+            tccDistributedObserver = DistributedNotificationCenter.default().addObserver(
+                forName: NSNotification.Name("com.apple.accessibility.api"),
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.updateTCCStatus()
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    self?.updateTCCStatus()
                 }
             }
         }
@@ -76,6 +126,14 @@ public final class OnboardingViewModel: ObservableObject {
     public func stopPolling() {
         tccPollTimer?.invalidate()
         tccPollTimer = nil
+        if let obs = appActiveObserver {
+            NotificationCenter.default.removeObserver(obs)
+            appActiveObserver = nil
+        }
+        if let obs = tccDistributedObserver {
+            DistributedNotificationCenter.default().removeObserver(obs)
+            tccDistributedObserver = nil
+        }
     }
 
     public func refreshSystemState() {
@@ -145,7 +203,7 @@ public final class OnboardingViewModel: ObservableObject {
         guard !isInstalling else { return }
         isInstalling = true
         installErrorMessage = nil
-        installStatusMessage = "Installing..."
+        installStatusMessage = "Starting setup..."
 
         let binaryPath = targetBinaryPath
         let doLaunchAgent = installLaunchAgent
@@ -154,48 +212,62 @@ public final class OnboardingViewModel: ObservableObject {
             selectedAgents.contains($0)
         }
 
-        Task {
+        Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 var notes: [String] = []
 
                 if doCliSymlink {
+                    await MainActor.run { self?.installStatusMessage = "Linking ~/.local/bin/castor..." }
                     let cliPath = try Self.installCliSymlink(to: binaryPath)
-                    notes.append("CLI linked at \(cliPath)")
+                    notes.append("CLI linked (\(cliPath))")
                 }
 
                 for agent in agentsToSetup {
+                    await MainActor.run { self?.installStatusMessage = "Configuring \(agent.rawValue)..." }
                     _ = try AgentSetup.run(agent: agent, binaryPath: binaryPath)
                     notes.append("Configured \(agent.rawValue)")
                 }
 
                 if agentsToSetup.isEmpty {
-                    // Always keep castor-worker skill updated even if no host MCP agent was checked.
-                    _ = try AgentSetup.run(agent: .antigravity, binaryPath: binaryPath, dryRun: true)
                     try Self.installWorkerSkillOnly()
                 }
 
                 if doLaunchAgent {
+                    await MainActor.run { self?.installStatusMessage = "Installing LaunchAgent..." }
                     _ = try LaunchAgentManager.install(binaryPath: binaryPath)
                     notes.append("LaunchAgent started")
                 }
 
+                await MainActor.run { self?.installStatusMessage = "Checking daemon health..." }
                 let health = await Self.probeDaemonHealth()
-                self.daemonHealthy = health != nil
-                self.daemonPid = health?.pid
-                self.installDone = true
-                if let health {
-                    notes.append("Daemon online (PID \(health.pid), TCC: \(health.tccTrusted ? "trusted" : "pending"))")
+                let localTrusted = AXIsProcessTrusted()
+
+                await MainActor.run {
+                    guard let self else { return }
+                    self.daemonHealthy = health != nil
+                    self.daemonPid = health?.pid
+                    self.tccTrusted = (health?.tccTrusted ?? false) || localTrusted
+                    self.installDone = true
+                    if let health {
+                        notes.append("Daemon online (PID \(health.pid), TCC: \(health.tccTrusted ? "trusted" : "pending"))")
+                    } else if doLaunchAgent {
+                        notes.append("LaunchAgent registered (waiting for socket)")
+                    }
+                    self.installStatusMessage = notes.joined(separator: " • ")
+                    self.isInstalling = false
                 }
-                self.installStatusMessage = notes.joined(separator: " • ")
             } catch {
-                self.installErrorMessage = error.localizedDescription
-                self.installStatusMessage = nil
+                await MainActor.run {
+                    guard let self else { return }
+                    self.installErrorMessage = error.localizedDescription
+                    self.installStatusMessage = nil
+                    self.isInstalling = false
+                }
             }
-            self.isInstalling = false
         }
     }
 
-    private static func installCliSymlink(to binaryPath: String) throws -> String {
+    private nonisolated static func installCliSymlink(to binaryPath: String) throws -> String {
         let fm = FileManager.default
         let binDir = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
         try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
@@ -207,7 +279,7 @@ public final class OnboardingViewModel: ObservableObject {
         return linkURL.path
     }
 
-    private static func installWorkerSkillOnly() throws {
+    private nonisolated static func installWorkerSkillOnly() throws {
         let fm = FileManager.default
         let workerDest = fm.homeDirectoryForCurrentUser
             .appendingPathComponent(".gemini/config/skills/castor-worker/SKILL.md", isDirectory: false)
@@ -219,7 +291,7 @@ public final class OnboardingViewModel: ObservableObject {
         }
     }
 
-    private static func probeDaemonHealth() async -> DaemonHealthResult? {
+    private nonisolated static func probeDaemonHealth() async -> DaemonHealthResult? {
         let client = UnixSocketClient(socketURL: CastorPaths.socketPath())
         for _ in 0..<12 {
             if let health: DaemonHealthResult = try? await client.callTyped(method: "daemon.health", timeoutSec: 1.5) {

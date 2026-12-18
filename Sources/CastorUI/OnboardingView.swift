@@ -365,8 +365,8 @@ public struct OnboardingView: View {
                     ok: viewModel.geminiInstalled
                 )
                 statusCard(
-                    title: "Active Account",
-                    value: viewModel.activeUserAlias ?? "default",
+                    title: "Gemini Profile",
+                    value: viewModel.profileDisplayName,
                     ok: viewModel.activeUserAlias != nil
                 )
                 statusCard(

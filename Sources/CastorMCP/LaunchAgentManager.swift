@@ -78,7 +78,12 @@ public enum LaunchAgentManager {
         try xml.write(to: plistURL, atomically: true, encoding: .utf8)
 
         _ = runLaunchctl(["bootout", "\(domain)/\(CastorPaths.launchAgentLabel)"])
-        let bootStatus = runLaunchctl(["bootstrap", domain, plistURL.path])
+        usleep(250_000)
+        var bootStatus = runLaunchctl(["bootstrap", domain, plistURL.path])
+        if bootStatus.exitCode != 0 {
+            usleep(500_000)
+            bootStatus = runLaunchctl(["bootstrap", domain, plistURL.path])
+        }
         if bootStatus.exitCode != 0 {
             throw CastorError(
                 code: .internalError,
@@ -122,8 +127,8 @@ public enum LaunchAgentManager {
         process.standardError = pipe
         do {
             try process.run()
-            process.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
             let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return (process.terminationStatus, text)
         } catch {

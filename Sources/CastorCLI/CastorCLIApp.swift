@@ -208,17 +208,7 @@ final class CLILockedTaskBox: @unchecked Sendable {
     }
 }
 
-func runCLI() async -> Int32 {
-    let rawArgs = Array(CommandLine.arguments.dropFirst())
-    let args = rawArgs.filter { !$0.hasPrefix("-psn_") }
-    let launchedFromAppBundle = Bundle.main.bundleURL.pathExtension == "app" && isatty(STDIN_FILENO) == 0
-    if args.isEmpty && launchedFromAppBundle {
-        await MainActor.run {
-            CastorOnboardingApp.run(initialStep: 0, autoOpenSettings: true)
-        }
-        return 0
-    }
-
+func runCLI(args: [String]) async -> Int32 {
     let command: CLICommand
     do {
         command = try CLIParser.parse(args)
@@ -267,7 +257,6 @@ func runCLI() async -> Int32 {
                 supervisorConfig: supervisorConfig
             )
 
-            // Ignore default SIGINT/SIGTERM and handle gracefully via DispatchSource
             Darwin.signal(SIGINT, SIG_IGN)
             Darwin.signal(SIGTERM, SIG_IGN)
             let sigQueue = DispatchQueue(label: "dev.castor.cli.signals")
@@ -477,19 +466,8 @@ func runCLI() async -> Int32 {
         case .doctor(let dryRun, let json):
             return await runDoctor(dryRun: dryRun, json: json)
 
-        case .onboard(let step, let noOpenSettings, let snapshotPath):
-            let zeroBasedStep = max(0, (step ?? 1) - 1)
-            if let snapshotPath {
-                let outURL = URL(fileURLWithPath: CastorPaths.canonicalPath(snapshotPath), isDirectory: false)
-                try await MainActor.run {
-                    try CastorOnboardingApp.renderSnapshot(to: outURL, step: zeroBasedStep)
-                }
-                print(outURL.path)
-                return 0
-            }
-            await MainActor.run {
-                CastorOnboardingApp.run(initialStep: zeroBasedStep, autoOpenSettings: !noOpenSettings)
-            }
+        case .onboard:
+            // Handled synchronously before entering async Task.
             return 0
         }
     } catch let err as CastorError {
@@ -504,5 +482,49 @@ func runCLI() async -> Int32 {
     }
 }
 
-let exitCode = await runCLI()
-Darwin.exit(exitCode)
+@main
+enum CastorCLIApp {
+    static func main() {
+        let rawArgs = Array(CommandLine.arguments.dropFirst())
+        let args = rawArgs.filter { !$0.hasPrefix("-psn_") }
+        let launchedFromAppBundle = Bundle.main.bundleURL.pathExtension == "app" && isatty(STDIN_FILENO) == 0
+
+        // Run GUI directly on the C main thread so NSApp.run() does not occupy Swift's MainActor executor.
+        if args.isEmpty && launchedFromAppBundle {
+            MainActor.assumeIsolated {
+                CastorOnboardingApp.run(initialStep: 0, autoOpenSettings: true)
+            }
+            Darwin.exit(0)
+        }
+
+        if let first = args.first, first == "onboard" || first == "setup-gui" {
+            do {
+                let cmd = try CLIParser.parse(args)
+                if case .onboard(let step, let noOpenSettings, let snapshotPath) = cmd {
+                    let zeroBasedStep = max(0, (step ?? 1) - 1)
+                    if let snapshotPath {
+                        let outURL = URL(fileURLWithPath: CastorPaths.canonicalPath(snapshotPath), isDirectory: false)
+                        try MainActor.assumeIsolated {
+                            try CastorOnboardingApp.renderSnapshot(to: outURL, step: zeroBasedStep)
+                        }
+                        print(outURL.path)
+                        Darwin.exit(0)
+                    }
+                    MainActor.assumeIsolated {
+                        CastorOnboardingApp.run(initialStep: zeroBasedStep, autoOpenSettings: !noOpenSettings)
+                    }
+                    Darwin.exit(0)
+                }
+            } catch {
+                printStderr("Error: \(error)")
+                Darwin.exit(2)
+            }
+        }
+
+        Task {
+            let exitCode = await runCLI(args: args)
+            Darwin.exit(exitCode)
+        }
+        dispatchMain()
+    }
+}
