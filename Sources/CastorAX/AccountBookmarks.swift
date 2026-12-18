@@ -1,0 +1,262 @@
+import CastorProtocol
+import Foundation
+
+public enum GeminiConstants {
+    public static let bundleID = "com.google.GeminiMacOS"
+    public static let appPath = "/Applications/Gemini.app"
+    public static let defaultPlistRelPath = "Library/Preferences/com.google.GeminiMacOS.plist"
+    public static let defaultAccountConfigRelPath = "Library/Application Support/com.google.GeminiMacOS/account_config"
+    public static let connectedFoldersPlistKeySuffix = "_connected_folders_bookmarks"
+    public static let legacyConnectedFoldersPlistKey = "connected_folders_bookmarks"
+
+    public static let envPlistOverride = "CASTOR_GEMINI_PLIST"
+    public static let envAccountConfigOverride = "CASTOR_ACCOUNT_CONFIG"
+    public static let envUserAliasOverride = "CASTOR_USER_ALIAS"
+    public static let envPrepareIdleWaitSec = "CASTOR_PREPARE_IDLE_WAIT_SEC"
+}
+
+public enum AccountBookmarks {
+    public static func canonicalPath(_ raw: String) -> String {
+        CastorPaths.canonicalPath(raw)
+    }
+
+    public static func plistPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        if let custom = environment[GeminiConstants.envPlistOverride]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            return canonicalPath(custom)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.path + "/" + GeminiConstants.defaultPlistRelPath
+    }
+
+    public static func accountConfigPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        if let custom = environment[GeminiConstants.envAccountConfigOverride] {
+            let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : canonicalPath(trimmed)
+        }
+        if let customPlist = environment[GeminiConstants.envPlistOverride],
+           !customPlist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Isolated plist mode: do not read host account_config unless explicitly configured.
+            return nil
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.path + "/" + GeminiConstants.defaultAccountConfigRelPath
+    }
+
+    public static func isAllowedMountRoot(_ path: String) -> Bool {
+        if path == "/" || path == "/Users" || path == "/Volumes" || path == "/tmp" || path == "/private/tmp" {
+            return false
+        }
+        return path.hasPrefix("/")
+    }
+
+    public static func isPath(_ targetCanonical: String, under rootCanonical: String) -> Bool {
+        guard isAllowedMountRoot(rootCanonical) else { return false }
+        if targetCanonical == rootCanonical { return true }
+        let prefix = rootCanonical.hasSuffix("/") ? rootCanonical : (rootCanonical + "/")
+        return targetCanonical.hasPrefix(prefix)
+    }
+
+    public static func readProtobufVarint(_ bytes: [UInt8], offset: inout Int) -> UInt64? {
+        var result: UInt64 = 0
+        var shift: UInt64 = 0
+        while offset < bytes.count {
+            let byte = bytes[offset]
+            offset += 1
+            if shift == 63 && byte > 1 {
+                return nil
+            }
+            result |= UInt64(byte & 0x7F) << shift
+            if (byte & 0x80) == 0 {
+                return result
+            }
+            shift += 7
+            if shift > 63 {
+                return nil
+            }
+        }
+        return nil
+    }
+
+    /// Parses Gemini.app `account_config` (`argo.auth.AccountManagerConfig` protobuf) field 4 (`active_user_alias`).
+    /// Supports wire types 0 (varint), 1 (64-bit), 2 (length-delimited), and 5 (32-bit).
+    public static func parseActiveUserAlias(from data: Data) -> String? {
+        let bytes = [UInt8](data)
+        var offset = 0
+        var activeAlias: String? = nil
+
+        while offset < bytes.count {
+            guard let tag = readProtobufVarint(bytes, offset: &offset) else { return nil }
+            let fieldNumber = tag >> 3
+            let wireType = tag & 0x7
+            guard fieldNumber > 0 else { return nil }
+
+            switch wireType {
+            case 0: // varint
+                guard readProtobufVarint(bytes, offset: &offset) != nil else { return nil }
+            case 1: // 64-bit
+                guard bytes.count - offset >= 8 else { return nil }
+                offset += 8
+            case 2: // length-delimited
+                guard let lenU64 = readProtobufVarint(bytes, offset: &offset),
+                      lenU64 <= UInt64(bytes.count - offset) else { return nil }
+                let len = Int(lenU64)
+                let start = offset
+                offset += len
+                if fieldNumber == 4 {
+                    if len == 0 {
+                        activeAlias = nil
+                    } else {
+                        guard let raw = String(bytes: bytes[start..<offset], encoding: .utf8) else { return nil }
+                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty,
+                              trimmed == raw,
+                              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }) else {
+                            return nil
+                        }
+                        activeAlias = trimmed
+                    }
+                }
+            case 5: // 32-bit
+                guard bytes.count - offset >= 4 else { return nil }
+                offset += 4
+            default:
+                return nil
+            }
+        }
+        return activeAlias
+    }
+
+    public static func resolveActiveUserAlias(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String? {
+        if let raw = environment[GeminiConstants.envUserAliasOverride]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty {
+            return raw
+        }
+        if let cfgPath = accountConfigPath(environment: environment),
+           let data = try? Data(contentsOf: URL(fileURLWithPath: cfgPath)),
+           let alias = parseActiveUserAlias(from: data) {
+            return alias
+        }
+        return nil
+    }
+
+    public static func connectedFolderBookmarkDicts(
+        in dict: NSDictionary,
+        activeUserAlias: String?
+    ) -> [[String: Data]] {
+        if let alias = activeUserAlias, !alias.isEmpty {
+            let key = alias + GeminiConstants.connectedFoldersPlistKeySuffix
+            if let bms = dict[key] as? [String: Data] {
+                return [bms]
+            }
+            return []
+        }
+        var out: [[String: Data]] = []
+        let keys = (dict.allKeys as? [String] ?? []).sorted()
+        for key in keys {
+            let isBookmarkKey = (key.count > GeminiConstants.connectedFoldersPlistKeySuffix.count &&
+                                 key.hasSuffix(GeminiConstants.connectedFoldersPlistKeySuffix)) ||
+                                key == GeminiConstants.legacyConnectedFoldersPlistKey
+            guard isBookmarkKey, let bms = dict[key] as? [String: Data] else { continue }
+            out.append(bms)
+        }
+        return out
+    }
+
+    public static func readAuthorizedConnectedFolders(
+        activeUserAlias: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        let path = plistPath(environment: environment)
+        guard let dict = NSDictionary(contentsOfFile: path) else { return [] }
+        var paths: Set<String> = []
+
+        for bms in connectedFolderBookmarkDicts(in: dict, activeUserAlias: activeUserAlias) {
+            for (_, data) in bms {
+                var isStale = false
+                if let url = try? URL(
+                    resolvingBookmarkData: data,
+                    options: [.withoutUI, .withoutMounting],
+                    relativeTo: nil,
+                    bookmarkDataIsStale: &isStale
+                ), !isStale {
+                    let p = canonicalPath(url.path)
+                    if isAllowedMountRoot(p) {
+                        paths.insert(p)
+                    }
+                } else if let vals = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: data),
+                          let rawPath = vals.path, !rawPath.isEmpty {
+                    let p = canonicalPath(rawPath)
+                    if isAllowedMountRoot(p) && FileManager.default.fileExists(atPath: p) {
+                        paths.insert(p)
+                    }
+                }
+            }
+        }
+
+        if let customPlist = environment[GeminiConstants.envPlistOverride],
+           !customPlist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let testArr = dict["test_connected_folders"] as? [String] {
+            for raw in testArr {
+                let p = canonicalPath(raw)
+                if isAllowedMountRoot(p) {
+                    paths.insert(p)
+                }
+            }
+        }
+
+        return paths.sorted()
+    }
+
+    public static func readAuthorizedConnectedFolders(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        let alias = resolveActiveUserAlias(environment: environment)
+        return readAuthorizedConnectedFolders(activeUserAlias: alias, environment: environment)
+    }
+
+    public static func findBestConnectedRoot(targetCanonical: String, roots: [String]) -> String? {
+        var best: String? = nil
+        for raw in roots {
+            let r = canonicalPath(raw)
+            guard isPath(targetCanonical, under: r) else { continue }
+            if best == nil || r.count > best!.count {
+                best = r
+            }
+        }
+        return best
+    }
+
+    public static func resolveMount(
+        targetDir: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> MountResolveResult {
+        let absDir = canonicalPath(targetDir)
+        let activeUserAlias = resolveActiveUserAlias(environment: environment)
+        let connected = readAuthorizedConnectedFolders(
+            activeUserAlias: activeUserAlias,
+            environment: environment
+        )
+        if let best = findBestConnectedRoot(targetCanonical: absDir, roots: connected) {
+            let mode = (best == absDir) ? "exact" : "parent"
+            return MountResolveResult(
+                targetDir: absDir,
+                folderMode: mode,
+                mountDir: best,
+                activeUserAlias: activeUserAlias,
+                connectedFolders: connected
+            )
+        }
+        return MountResolveResult(
+            targetDir: absDir,
+            folderMode: "unconnected",
+            mountDir: nil,
+            activeUserAlias: activeUserAlias,
+            connectedFolders: connected
+        )
+    }
+}

@@ -1,0 +1,662 @@
+import Foundation
+import CastorProtocol
+
+public enum AgentTarget: String, Sendable, Equatable, CaseIterable {
+    case antigravity
+    case codex
+    case claude
+    case cursor
+    case all
+}
+
+public enum CLICommand: Sendable, Equatable {
+    case help
+    case version
+    case daemon(socketPath: String?, dbPath: String?)
+    case mcp(socketPath: String?)
+    case run(
+        dir: String,
+        brief: String,
+        model: String?,
+        convTitle: String?,
+        timeoutSec: Double?,
+        background: Bool,
+        allowFolderMenu: Bool?,
+        json: Bool
+    )
+    case followup(
+        convId: String,
+        dir: String,
+        text: String,
+        model: String?,
+        timeoutSec: Double?,
+        background: Bool,
+        json: Bool
+    )
+    case steer(taskId: String, text: String, json: Bool)
+    case cancel(taskId: String, json: Bool)
+    case status(taskId: String?, includeFinished: Bool, limit: Int, json: Bool)
+    case watch(taskId: String?, json: Bool)
+    case poolStatus(json: Bool)
+    case poolPrepare(dir: String, count: Int, json: Bool)
+    case poolPrune(keepPerMount: Int, dryRun: Bool, convIds: [String]?, json: Bool)
+    case mountResolve(dir: String, json: Bool)
+    case installDaemon(binaryPath: String?, dryRun: Bool)
+    case uninstallDaemon(dryRun: Bool)
+    case setupAgent(agent: AgentTarget, binaryPath: String?, dryRun: Bool)
+    case doctor(dryRun: Bool, json: Bool)
+}
+
+public enum CLIParseError: Error, Sendable, Equatable, CustomStringConvertible {
+    case unknownCommand(String)
+    case missingArgument(String)
+    case invalidArgument(String)
+
+    public var description: String {
+        switch self {
+        case .unknownCommand(let cmd): return "Unknown command: '\(cmd)'. Run `castor --help` for usage."
+        case .missingArgument(let msg): return "Missing argument: \(msg)"
+        case .invalidArgument(let msg): return "Invalid argument: \(msg)"
+        }
+    }
+}
+
+public enum CLIParser {
+    public static let version = "0.1.0"
+
+    public static let helpText = """
+    castor \(version) — Native Swift 6 Task-Mode Dispatcher & MCP Server for Gemini.app
+
+    USAGE:
+      castor <subcommand> [options]
+
+    SUBCOMMANDS:
+      daemon [--socket <path>] [--db <path>]
+          Run the resident Castor daemon (CDP/1 Unix socket server + FSEvents + AX driver).
+
+      mcp [--socket <path>]
+          Run the stdio JSON-RPC 2.0 MCP server (2024-11-05 / 2025-11-25 / 2026-07-28).
+
+      run --dir <path> (--brief <text> | --brief-file <file>) [--model <name>]
+          [--conv-title <title>] [--timeout <sec> | --timeout-min <min>]
+          [--background] [--allow-folder-menu] [--json]
+          Dispatch a new task to Gemini.app via CTP/1.
+
+      followup --conv-id <id> --dir <path> --text <text> [--model <name>]
+               [--timeout <sec> | --timeout-min <min>] [--background] [--json]
+          Send a follow-up task to an existing Gemini.app conversation.
+
+      steer <task_id> <text> [--json]
+      steer --task-id <id> --text <text> [--json]
+          Send mid-task steering instructions or an answer to an active task.
+
+      cancel <task_id> [--json]
+      cancel --task-id <id> [--json]
+          Cancel an active task.
+
+      status [<task_id>] [--include-finished] [--limit <n>] [--json]
+          Show status of a specific task or list tasks.
+
+      watch [<task_id>] [--json]
+          Stream live CDP/1 events from the daemon.
+
+      pool status [--json]
+      pool prepare --dir <path> [--count <n>] [--json]
+      pool prune [--keep <n>] [--dry-run | --apply] [--conv-ids <id1,id2>] [--json]
+          Manage the Gemini.app conversation slot pool.
+
+      mount resolve <dir> [--json]
+          Resolve how a directory maps to Gemini.app connected folders.
+
+      install-daemon [--binary <path>] [--dry-run]
+          Install and bootstrap the ~/Library/LaunchAgents/dev.castor.daemon.plist LaunchAgent.
+
+      uninstall-daemon [--dry-run]
+          Unload and remove the LaunchAgent plist.
+
+      setup-agent --agent <antigravity|codex|claude|cursor|all> [--binary <path>] [--dry-run]
+          Configure MCP server entry and install castor-host / castor-worker skills.
+
+      doctor [--dry-run] [--json]
+          Check daemon health, TCC accessibility trust, Gemini.app, and socket permissions.
+    """
+
+    public static func parse(_ args: [String]) throws -> CLICommand {
+        guard let first = args.first else {
+            return .help
+        }
+        let rest = Array(args.dropFirst())
+
+        switch first {
+        case "-h", "--help", "help":
+            return .help
+        case "-v", "--version", "version":
+            return .version
+        case "daemon":
+            return try parseDaemon(rest)
+        case "mcp":
+            return try parseMCP(rest)
+        case "run":
+            return try parseRun(rest)
+        case "followup":
+            return try parseFollowup(rest)
+        case "steer":
+            return try parseSteer(rest)
+        case "cancel":
+            return try parseCancel(rest)
+        case "status":
+            return try parseStatus(rest)
+        case "watch":
+            return try parseWatch(rest)
+        case "pool":
+            return try parsePool(rest)
+        case "mount":
+            return try parseMount(rest)
+        case "install-daemon":
+            return try parseInstallDaemon(rest)
+        case "uninstall-daemon":
+            return try parseUninstallDaemon(rest)
+        case "setup-agent":
+            return try parseSetupAgent(rest)
+        case "doctor":
+            return try parseDoctor(rest)
+        default:
+            throw CLIParseError.unknownCommand(first)
+        }
+    }
+
+    // MARK: - Subcommand Parsers
+
+    private static func parseDaemon(_ args: [String]) throws -> CLICommand {
+        var socketPath: String?
+        var dbPath: String?
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--socket":
+                socketPath = try nextValue(args, index: &i, flag: "--socket")
+            case "--db":
+                dbPath = try nextValue(args, index: &i, flag: "--db")
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for daemon")
+            }
+            i += 1
+        }
+        return .daemon(socketPath: socketPath, dbPath: dbPath)
+    }
+
+    private static func parseMCP(_ args: [String]) throws -> CLICommand {
+        var socketPath: String?
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--socket":
+                socketPath = try nextValue(args, index: &i, flag: "--socket")
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for mcp")
+            }
+            i += 1
+        }
+        return .mcp(socketPath: socketPath)
+    }
+
+    private static func parseRun(_ args: [String]) throws -> CLICommand {
+        var dir: String?
+        var brief: String?
+        var briefFile: String?
+        var model: String?
+        var convTitle: String?
+        var timeoutSec: Double?
+        var background = false
+        var allowFolderMenu: Bool?
+        var json = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--dir", "-d":
+                dir = try nextValue(args, index: &i, flag: args[i])
+            case "--brief", "--prompt", "-p":
+                brief = try nextValue(args, index: &i, flag: args[i])
+            case "--brief-file":
+                briefFile = try nextValue(args, index: &i, flag: "--brief-file")
+            case "--model", "-m":
+                model = try nextValue(args, index: &i, flag: args[i])
+            case "--conv-title":
+                convTitle = try nextValue(args, index: &i, flag: "--conv-title")
+            case "--timeout":
+                let raw = try nextValue(args, index: &i, flag: "--timeout")
+                timeoutSec = try parsePositiveDouble(raw, flag: "--timeout")
+            case "--timeout-min":
+                let raw = try nextValue(args, index: &i, flag: "--timeout-min")
+                timeoutSec = try parsePositiveDouble(raw, flag: "--timeout-min") * 60.0
+            case "--background", "--bg":
+                background = true
+            case "--allow-folder-menu":
+                allowFolderMenu = true
+            case "--no-folder-menu":
+                allowFolderMenu = false
+            case "--json":
+                json = true
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for run")
+            }
+            i += 1
+        }
+
+        guard let dir, !dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CLIParseError.missingArgument("--dir <path> is required for `castor run`")
+        }
+
+        let resolvedBrief: String
+        if let briefFile {
+            let content = try String(contentsOfFile: CastorPaths.canonicalPath(briefFile), encoding: .utf8)
+            resolvedBrief = content
+        } else if let brief {
+            resolvedBrief = brief
+        } else {
+            throw CLIParseError.missingArgument("--brief <text> or --brief-file <file> is required for `castor run`")
+        }
+
+        guard !resolvedBrief.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CLIParseError.invalidArgument("Brief text must not be empty")
+        }
+
+        return .run(
+            dir: dir,
+            brief: resolvedBrief,
+            model: model,
+            convTitle: convTitle,
+            timeoutSec: timeoutSec,
+            background: background,
+            allowFolderMenu: allowFolderMenu,
+            json: json
+        )
+    }
+
+    private static func parseFollowup(_ args: [String]) throws -> CLICommand {
+        var convId: String?
+        var dir: String?
+        var text: String?
+        var model: String?
+        var timeoutSec: Double?
+        var background = false
+        var json = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--conv-id":
+                convId = try nextValue(args, index: &i, flag: "--conv-id")
+            case "--dir", "-d":
+                dir = try nextValue(args, index: &i, flag: args[i])
+            case "--text", "--brief", "--prompt", "-p":
+                text = try nextValue(args, index: &i, flag: args[i])
+            case "--model", "-m":
+                model = try nextValue(args, index: &i, flag: args[i])
+            case "--timeout":
+                let raw = try nextValue(args, index: &i, flag: "--timeout")
+                timeoutSec = try parsePositiveDouble(raw, flag: "--timeout")
+            case "--timeout-min":
+                let raw = try nextValue(args, index: &i, flag: "--timeout-min")
+                timeoutSec = try parsePositiveDouble(raw, flag: "--timeout-min") * 60.0
+            case "--background", "--bg":
+                background = true
+            case "--json":
+                json = true
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for followup")
+            }
+            i += 1
+        }
+
+        guard let convId, !convId.isEmpty else {
+            throw CLIParseError.missingArgument("--conv-id <id> is required for `castor followup`")
+        }
+        guard let dir, !dir.isEmpty else {
+            throw CLIParseError.missingArgument("--dir <path> is required for `castor followup`")
+        }
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CLIParseError.missingArgument("--text <text> is required for `castor followup`")
+        }
+
+        return .followup(
+            convId: convId,
+            dir: dir,
+            text: text,
+            model: model,
+            timeoutSec: timeoutSec,
+            background: background,
+            json: json
+        )
+    }
+
+    private static func parseSteer(_ args: [String]) throws -> CLICommand {
+        var taskId: String?
+        var text: String?
+        var json = false
+        var positionals: [String] = []
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--task-id":
+                taskId = try nextValue(args, index: &i, flag: "--task-id")
+            case "--text":
+                text = try nextValue(args, index: &i, flag: "--text")
+            case "--json":
+                json = true
+            default:
+                if args[i].hasPrefix("-") {
+                    throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for steer")
+                }
+                positionals.append(args[i])
+            }
+            i += 1
+        }
+
+        if taskId == nil, let first = positionals.first {
+            taskId = first
+            positionals.removeFirst()
+        }
+        if text == nil, !positionals.isEmpty {
+            text = positionals.joined(separator: " ")
+        }
+
+        guard let taskId, !taskId.isEmpty else {
+            throw CLIParseError.missingArgument("<task_id> or --task-id <id> is required for `castor steer`")
+        }
+        guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CLIParseError.missingArgument("<text> or --text <text> is required for `castor steer`")
+        }
+        return .steer(taskId: taskId, text: text, json: json)
+    }
+
+    private static func parseCancel(_ args: [String]) throws -> CLICommand {
+        var taskId: String?
+        var json = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--task-id":
+                taskId = try nextValue(args, index: &i, flag: "--task-id")
+            case "--json":
+                json = true
+            default:
+                if args[i].hasPrefix("-") {
+                    throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for cancel")
+                }
+                if taskId == nil {
+                    taskId = args[i]
+                } else {
+                    throw CLIParseError.invalidArgument("Unexpected extra argument '\(args[i])' for cancel")
+                }
+            }
+            i += 1
+        }
+
+        guard let taskId, !taskId.isEmpty else {
+            throw CLIParseError.missingArgument("<task_id> is required for `castor cancel`")
+        }
+        return .cancel(taskId: taskId, json: json)
+    }
+
+    private static func parseStatus(_ args: [String]) throws -> CLICommand {
+        var taskId: String?
+        var includeFinished = false
+        var limit = 50
+        var json = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--task-id":
+                taskId = try nextValue(args, index: &i, flag: "--task-id")
+            case "--include-finished", "--all":
+                includeFinished = true
+            case "--limit":
+                let raw = try nextValue(args, index: &i, flag: "--limit")
+                limit = try parsePositiveInt(raw, flag: "--limit")
+            case "--json":
+                json = true
+            default:
+                if args[i].hasPrefix("-") {
+                    throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for status")
+                }
+                if taskId == nil {
+                    taskId = args[i]
+                } else {
+                    throw CLIParseError.invalidArgument("Unexpected extra argument '\(args[i])' for status")
+                }
+            }
+            i += 1
+        }
+        return .status(taskId: taskId, includeFinished: includeFinished, limit: limit, json: json)
+    }
+
+    private static func parseWatch(_ args: [String]) throws -> CLICommand {
+        var taskId: String?
+        var json = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--task-id":
+                taskId = try nextValue(args, index: &i, flag: "--task-id")
+            case "--json":
+                json = true
+            default:
+                if args[i].hasPrefix("-") {
+                    throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for watch")
+                }
+                if taskId == nil {
+                    taskId = args[i]
+                } else {
+                    throw CLIParseError.invalidArgument("Unexpected extra argument '\(args[i])' for watch")
+                }
+            }
+            i += 1
+        }
+        return .watch(taskId: taskId, json: json)
+    }
+
+    private static func parsePool(_ args: [String]) throws -> CLICommand {
+        guard let sub = args.first else {
+            throw CLIParseError.missingArgument("pool subcommand required: status | prepare | prune")
+        }
+        let rest = Array(args.dropFirst())
+        switch sub {
+        case "status":
+            var json = false
+            for arg in rest {
+                if arg == "--json" { json = true }
+                else { throw CLIParseError.invalidArgument("Unexpected option '\(arg)' for pool status") }
+            }
+            return .poolStatus(json: json)
+
+        case "prepare":
+            var dir: String?
+            var count = 1
+            var json = false
+            var i = 0
+            while i < rest.count {
+                switch rest[i] {
+                case "--dir", "-d":
+                    dir = try nextValue(rest, index: &i, flag: rest[i])
+                case "--count":
+                    let raw = try nextValue(rest, index: &i, flag: "--count")
+                    count = try parsePositiveInt(raw, flag: "--count")
+                case "--json":
+                    json = true
+                default:
+                    if rest[i].hasPrefix("-") {
+                        throw CLIParseError.invalidArgument("Unexpected option '\(rest[i])' for pool prepare")
+                    }
+                    if dir == nil { dir = rest[i] }
+                    else { throw CLIParseError.invalidArgument("Unexpected argument '\(rest[i])' for pool prepare") }
+                }
+                i += 1
+            }
+            guard let dir, !dir.isEmpty else {
+                throw CLIParseError.missingArgument("--dir <path> is required for `castor pool prepare`")
+            }
+            return .poolPrepare(dir: dir, count: count, json: json)
+
+        case "prune":
+            var keep = 3
+            var dryRun = true
+            var convIds: [String]?
+            var json = false
+            var i = 0
+            while i < rest.count {
+                switch rest[i] {
+                case "--keep":
+                    let raw = try nextValue(rest, index: &i, flag: "--keep")
+                    guard let v = Int(raw), v >= 0 else {
+                        throw CLIParseError.invalidArgument("--keep must be a non-negative integer")
+                    }
+                    keep = v
+                case "--dry-run":
+                    dryRun = true
+                case "--apply":
+                    dryRun = false
+                case "--conv-ids":
+                    let raw = try nextValue(rest, index: &i, flag: "--conv-ids")
+                    convIds = raw.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                case "--json":
+                    json = true
+                default:
+                    throw CLIParseError.invalidArgument("Unexpected option '\(rest[i])' for pool prune")
+                }
+                i += 1
+            }
+            return .poolPrune(keepPerMount: keep, dryRun: dryRun, convIds: convIds, json: json)
+
+        default:
+            throw CLIParseError.unknownCommand("pool \(sub)")
+        }
+    }
+
+    private static func parseMount(_ args: [String]) throws -> CLICommand {
+        guard let sub = args.first, sub == "resolve" else {
+            throw CLIParseError.missingArgument("mount subcommand required: resolve <dir>")
+        }
+        let rest = Array(args.dropFirst())
+        var dir: String?
+        var json = false
+        var i = 0
+        while i < rest.count {
+            switch rest[i] {
+            case "--dir", "-d":
+                dir = try nextValue(rest, index: &i, flag: rest[i])
+            case "--json":
+                json = true
+            default:
+                if rest[i].hasPrefix("-") {
+                    throw CLIParseError.invalidArgument("Unexpected option '\(rest[i])' for mount resolve")
+                }
+                if dir == nil { dir = rest[i] }
+                else { throw CLIParseError.invalidArgument("Unexpected argument '\(rest[i])' for mount resolve") }
+            }
+            i += 1
+        }
+        guard let dir, !dir.isEmpty else {
+            throw CLIParseError.missingArgument("<dir> is required for `castor mount resolve`")
+        }
+        return .mountResolve(dir: dir, json: json)
+    }
+
+    private static func parseInstallDaemon(_ args: [String]) throws -> CLICommand {
+        var binaryPath: String?
+        var dryRun = false
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--binary":
+                binaryPath = try nextValue(args, index: &i, flag: "--binary")
+            case "--dry-run":
+                dryRun = true
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for install-daemon")
+            }
+            i += 1
+        }
+        return .installDaemon(binaryPath: binaryPath, dryRun: dryRun)
+    }
+
+    private static func parseUninstallDaemon(_ args: [String]) throws -> CLICommand {
+        var dryRun = false
+        for arg in args {
+            if arg == "--dry-run" { dryRun = true }
+            else { throw CLIParseError.invalidArgument("Unexpected option '\(arg)' for uninstall-daemon") }
+        }
+        return .uninstallDaemon(dryRun: dryRun)
+    }
+
+    private static func parseSetupAgent(_ args: [String]) throws -> CLICommand {
+        var agent: AgentTarget?
+        var binaryPath: String?
+        var dryRun = false
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--agent":
+                let raw = try nextValue(args, index: &i, flag: "--agent")
+                guard let parsed = AgentTarget(rawValue: raw.lowercased()) else {
+                    throw CLIParseError.invalidArgument("Invalid --agent '\(raw)'. Expected one of: antigravity, codex, claude, cursor, all")
+                }
+                agent = parsed
+            case "--binary":
+                binaryPath = try nextValue(args, index: &i, flag: "--binary")
+            case "--dry-run":
+                dryRun = true
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for setup-agent")
+            }
+            i += 1
+        }
+        guard let agent else {
+            throw CLIParseError.missingArgument("--agent <antigravity|codex|claude|cursor|all> is required")
+        }
+        return .setupAgent(agent: agent, binaryPath: binaryPath, dryRun: dryRun)
+    }
+
+    private static func parseDoctor(_ args: [String]) throws -> CLICommand {
+        var dryRun = false
+        var json = false
+        for arg in args {
+            switch arg {
+            case "--dry-run": dryRun = true
+            case "--json": json = true
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(arg)' for doctor")
+            }
+        }
+        return .doctor(dryRun: dryRun, json: json)
+    }
+
+    // MARK: - Primitive Helpers
+
+    private static func nextValue(_ args: [String], index: inout Int, flag: String) throws -> String {
+        guard index + 1 < args.count else {
+            throw CLIParseError.missingArgument("Expected value after '\(flag)'")
+        }
+        index += 1
+        return args[index]
+    }
+
+    private static func parsePositiveDouble(_ raw: String, flag: String) throws -> Double {
+        guard let v = Double(raw), v.isFinite, v > 0 else {
+            throw CLIParseError.invalidArgument("\(flag) must be a positive number (> 0), got '\(raw)'")
+        }
+        return v
+    }
+
+    private static func parsePositiveInt(_ raw: String, flag: String) throws -> Int {
+        guard let v = Int(raw), v > 0 else {
+            throw CLIParseError.invalidArgument("\(flag) must be a positive integer (> 0), got '\(raw)'")
+        }
+        return v
+    }
+}

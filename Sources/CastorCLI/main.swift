@@ -1,0 +1,460 @@
+import Foundation
+import Darwin
+import MachO
+import CastorProtocol
+import CastorStore
+import CastorAX
+import CastorDaemon
+import CastorMCP
+
+@discardableResult
+func printJSON<T: Encodable>(_ value: T) -> Bool {
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    guard let data = try? encoder.encode(value),
+          let text = String(data: data, encoding: .utf8) else {
+        return false
+    }
+    print(text)
+    return true
+}
+
+func printStderr(_ message: String) {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+}
+
+func resolveCurrentBinaryPath() -> String {
+    var size: UInt32 = 0
+    _ = _NSGetExecutablePath(nil, &size)
+    if size > 0 {
+        var buffer = [CChar](repeating: 0, count: Int(size))
+        if _NSGetExecutablePath(&buffer, &size) == 0 {
+            let len = buffer.firstIndex(of: 0) ?? buffer.count
+            let raw = String(decoding: buffer[..<len].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+            if !raw.isEmpty {
+                return CastorPaths.canonicalPath(raw)
+            }
+        }
+    }
+    if let bundleExec = Bundle.main.executableURL?.path, !bundleExec.isEmpty {
+        return CastorPaths.canonicalPath(bundleExec)
+    }
+    let raw = CommandLine.arguments.first ?? "castor"
+    return CastorPaths.canonicalPath(raw)
+}
+
+func makeClient(socketPath: String? = nil) -> UnixSocketClient {
+    let url = socketPath.map { URL(fileURLWithPath: CastorPaths.canonicalPath($0)) } ?? CastorPaths.socketPath()
+    return UnixSocketClient(socketURL: url)
+}
+
+func waitForTask(client: UnixSocketClient, taskId: String, timeoutSec: Double) async throws -> TaskDetailResult {
+    let initial: TaskDetailResult = try await client.callTyped(
+        method: "task.get",
+        params: TaskGetParams(taskId: taskId),
+        timeoutSec: 15.0
+    )
+    if initial.task.phase.isTerminal {
+        return initial
+    }
+
+    let deadline = Date().addingTimeInterval(max(1.0, timeoutSec))
+    let box = CLILockedTaskBox()
+
+    await withTaskGroup(of: Void.self) { group in
+        let sub = Task {
+            do {
+                try await client.subscribe(taskId: taskId) { event in
+                    if let phaseStr = event.payload["phase"]?.stringValue,
+                       let phase = TaskPhase(rawValue: phaseStr),
+                       phase.isTerminal {
+                        box.cancel()
+                    }
+                }
+            } catch {
+                // Fall through to task.get
+            }
+        }
+        box.set(sub)
+
+        group.addTask { await sub.value }
+        group.addTask {
+            let remaining = max(0.05, deadline.timeIntervalSinceNow)
+            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            box.cancel()
+        }
+
+        _ = await group.next()
+        group.cancelAll()
+        box.cancel()
+    }
+
+    return try await client.callTyped(
+        method: "task.get",
+        params: TaskGetParams(taskId: taskId),
+        timeoutSec: 15.0
+    )
+}
+
+func printTaskDetail(_ detail: TaskDetailResult, json: Bool) {
+    if json {
+        printJSON(detail)
+        return
+    }
+    let t = detail.task
+    print("Task: \(t.taskId)")
+    print("Phase: \(t.phase.rawValue)")
+    print("Dir: \(t.projectDir)")
+    if let convId = t.convId { print("Conversation: \(convId)") }
+    if let summary = t.summary, !summary.isEmpty { print("Summary: \(summary)") }
+    if let err = t.error {
+        print("Error: \(err.code.rawValue) — \(err.message)")
+        if let rem = err.remediation { print("Remediation: \(rem)") }
+    }
+    if let resultText = detail.resultText, !resultText.isEmpty {
+        print("\n--- Result ---\n\(resultText)")
+    }
+}
+
+func runDoctor(dryRun: Bool, json: Bool) async -> Int32 {
+    let home = CastorPaths.homeDir()
+    let sock = CastorPaths.socketPath()
+    let db = CastorPaths.dbPath()
+    let plist = CastorPaths.launchAgentPath()
+    let fm = FileManager.default
+
+    var checks: [String: JSONValue] = [
+        "castor_home": .string(home.path),
+        "socket_path": .string(sock.path),
+        "socket_exists": .bool(fm.fileExists(atPath: sock.path)),
+        "db_path": .string(db.path),
+        "db_exists": .bool(fm.fileExists(atPath: db.path)),
+        "launch_agent_plist": .string(plist.path),
+        "launch_agent_installed": .bool(fm.fileExists(atPath: plist.path)),
+        "gemini_app_installed": .bool(fm.fileExists(atPath: "/Applications/Gemini.app")),
+        "dry_run": .bool(dryRun),
+    ]
+
+    if let sockAttrs = try? fm.attributesOfItem(atPath: sock.path),
+       let perm = sockAttrs[.posixPermissions] as? Int {
+        checks["socket_permissions"] = .string(String(format: "0%o", perm))
+    }
+    if let dbAttrs = try? fm.attributesOfItem(atPath: db.path),
+       let perm = dbAttrs[.posixPermissions] as? Int {
+        checks["db_permissions"] = .string(String(format: "0%o", perm))
+    }
+
+    var daemonHealthy = false
+    if !dryRun {
+        let client = makeClient()
+        do {
+            let health: DaemonHealthResult = try await client.callTyped(method: "daemon.health", timeoutSec: 5.0)
+            daemonHealthy = true
+            checks["daemon_running"] = .bool(true)
+            checks["daemon_health"] = (try? JSONValue.encodeToValue(health)) ?? .null
+        } catch let err as CastorError {
+            checks["daemon_running"] = .bool(false)
+            checks["daemon_error"] = .string("\(err.code.rawValue): \(err.message)")
+            if let rem = err.remediation {
+                checks["remediation"] = .string(rem)
+            }
+        } catch {
+            checks["daemon_running"] = .bool(false)
+            checks["daemon_error"] = .string(error.localizedDescription)
+        }
+    }
+
+    if json {
+        printJSON(JSONValue.object(checks))
+        return 0
+    }
+
+    print("Castor Doctor")
+    print("  CASTOR_HOME:        \(home.path)")
+    print("  Socket:             \(sock.path) (\(fm.fileExists(atPath: sock.path) ? "present" : "missing"))")
+    print("  Database:           \(db.path) (\(fm.fileExists(atPath: db.path) ? "present" : "missing"))")
+    print("  LaunchAgent plist:  \(plist.path) (\(fm.fileExists(atPath: plist.path) ? "installed" : "not installed"))")
+    print("  Gemini.app:         \(fm.fileExists(atPath: "/Applications/Gemini.app") ? "installed" : "NOT FOUND at /Applications/Gemini.app")")
+    if dryRun {
+        print("  Daemon health:      [dry-run skipped]")
+    } else if daemonHealthy, let health = checks["daemon_health"] {
+        print("  Daemon:             running (pid=\(health["pid"]?.intValue ?? 0), tcc=\(health["tccTrusted"]?.boolValue ?? false), geminiRunning=\(health["geminiRunning"]?.boolValue ?? false))")
+    } else {
+        print("  Daemon:             not running")
+        if let rem = checks["remediation"]?.stringValue {
+            print("  Remediation:        \(rem)")
+        }
+    }
+    return 0
+}
+
+final class CLILockedTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+
+    func set(_ t: Task<Void, Never>) {
+        lock.lock()
+        task = t
+        lock.unlock()
+    }
+
+    func cancel() {
+        lock.lock()
+        let t = task
+        lock.unlock()
+        t?.cancel()
+    }
+}
+
+func runCLI() async -> Int32 {
+    let args = Array(CommandLine.arguments.dropFirst())
+    let command: CLICommand
+    do {
+        command = try CLIParser.parse(args)
+    } catch {
+        printStderr("Error: \(error)")
+        return 2
+    }
+
+    do {
+        switch command {
+        case .help:
+            print(CLIParser.helpText)
+            return 0
+
+        case .version:
+            print("castor \(CLIParser.version)")
+            return 0
+
+        case .daemon(let socketPath, let dbPath):
+            try CastorPaths.ensureHomeDirectories()
+            let resolvedDB = dbPath.map { URL(fileURLWithPath: CastorPaths.canonicalPath($0)) } ?? CastorPaths.dbPath()
+            let resolvedSocket = socketPath.map { URL(fileURLWithPath: CastorPaths.canonicalPath($0)) } ?? CastorPaths.socketPath()
+            let store = try SQLiteStore(dbPath: resolvedDB)
+            let ax = GeminiAXDriver()
+            let service = DaemonService(store: store, ax: ax, socketURL: resolvedSocket)
+
+            // Ignore default SIGINT/SIGTERM and handle gracefully via DispatchSource
+            Darwin.signal(SIGINT, SIG_IGN)
+            Darwin.signal(SIGTERM, SIG_IGN)
+            let sigQueue = DispatchQueue(label: "dev.castor.cli.signals")
+            let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: sigQueue)
+            let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: sigQueue)
+            sigInt.setEventHandler {
+                Task { await service.stop() }
+            }
+            sigTerm.setEventHandler {
+                Task { await service.stop() }
+            }
+            sigInt.resume()
+            sigTerm.resume()
+            defer {
+                sigInt.cancel()
+                sigTerm.cancel()
+            }
+
+            try await service.start()
+            await service.waitUntilStopped()
+            return 0
+
+        case .mcp(let socketPath):
+            let client = makeClient(socketPath: socketPath)
+            let server = MCPServer(client: client, serverVersion: CLIParser.version)
+            await server.run()
+            return 0
+
+        case .run(let dir, let brief, let model, let convTitle, let timeoutSec, let background, let allowFolderMenu, let json):
+            let client = makeClient()
+            let params = TaskSubmitParams(
+                dir: CastorPaths.canonicalPath(dir),
+                briefText: brief,
+                model: model,
+                timeoutSec: timeoutSec,
+                convTitle: convTitle,
+                allowFolderMenu: allowFolderMenu
+            )
+            let res: TaskSubmitResult = try await client.callTyped(method: "task.submit", params: params, timeoutSec: 60.0)
+            if background {
+                if json { printJSON(res) }
+                else { print("Submitted task \(res.task.taskId) [\(res.task.phase.rawValue)]") }
+                return 0
+            }
+            let detail = try await waitForTask(client: client, taskId: res.task.taskId, timeoutSec: timeoutSec ?? res.task.timeoutSec)
+            printTaskDetail(detail, json: json)
+            return detail.task.phase == .done || detail.task.phase == .partial ? 0 : 1
+
+        case .followup(let convId, let dir, let text, let model, let timeoutSec, let background, let json):
+            let client = makeClient()
+            let params = TaskFollowupParams(
+                convId: convId,
+                dir: CastorPaths.canonicalPath(dir),
+                text: text,
+                model: model,
+                timeoutSec: timeoutSec
+            )
+            let res: TaskSubmitResult = try await client.callTyped(method: "task.followup", params: params, timeoutSec: 60.0)
+            if background {
+                if json { printJSON(res) }
+                else { print("Submitted follow-up task \(res.task.taskId) [\(res.task.phase.rawValue)]") }
+                return 0
+            }
+            let detail = try await waitForTask(client: client, taskId: res.task.taskId, timeoutSec: timeoutSec ?? res.task.timeoutSec)
+            printTaskDetail(detail, json: json)
+            return detail.task.phase == .done || detail.task.phase == .partial ? 0 : 1
+
+        case .steer(let taskId, let text, let json):
+            let client = makeClient()
+            let res: TaskSubmitResult = try await client.callTyped(
+                method: "task.steer",
+                params: TaskSteerParams(taskId: taskId, text: text),
+                timeoutSec: 30.0
+            )
+            if json { printJSON(res) }
+            else { print("Steered task \(res.task.taskId) [\(res.task.phase.rawValue)]") }
+            return 0
+
+        case .cancel(let taskId, let json):
+            let client = makeClient()
+            let res: TaskSubmitResult = try await client.callTyped(
+                method: "task.cancel",
+                params: TaskCancelParams(taskId: taskId),
+                timeoutSec: 30.0
+            )
+            if json { printJSON(res) }
+            else { print("Cancelled task \(res.task.taskId) [\(res.task.phase.rawValue)]") }
+            return 0
+
+        case .status(let taskId, let includeFinished, let limit, let json):
+            let client = makeClient()
+            if let taskId {
+                let detail: TaskDetailResult = try await client.callTyped(
+                    method: "task.get",
+                    params: TaskGetParams(taskId: taskId),
+                    timeoutSec: 15.0
+                )
+                printTaskDetail(detail, json: json)
+            } else {
+                let list: TaskListResult = try await client.callTyped(
+                    method: "task.list",
+                    params: TaskListParams(includeFinished: includeFinished, limit: limit),
+                    timeoutSec: 15.0
+                )
+                if json {
+                    printJSON(list)
+                } else if list.tasks.isEmpty {
+                    print("No tasks.")
+                } else {
+                    for t in list.tasks {
+                        print("\(t.taskId)\t[\(t.phase.rawValue)]\t\(t.projectDir)\(t.convId.map { "\tconv=\($0)" } ?? "")")
+                    }
+                }
+            }
+            return 0
+
+        case .watch(let taskId, let json):
+            let client = makeClient()
+            try await client.subscribe(taskId: taskId) { event in
+                if json {
+                    if let data = try? CDPCodec.encoder.encode(event),
+                       let line = String(data: data, encoding: .utf8) {
+                        print(line)
+                    }
+                } else {
+                    let tid = event.taskId ?? "-"
+                    let msg = event.payload["message"]?.stringValue ?? event.payload["phase"]?.stringValue ?? ""
+                    print("[\(event.event)] task=\(tid) \(msg)")
+                }
+                fflush(stdout)
+            }
+            return 0
+
+        case .poolStatus(let json):
+            let client = makeClient()
+            let res: PoolStatusResult = try await client.callTyped(method: "pool.status", timeoutSec: 15.0)
+            if json {
+                printJSON(res)
+            } else {
+                print("Pool (\(res.accountAlias)): \(res.slots.count) slot(s)")
+                for s in res.slots {
+                    print("  \(s.convId)\t[\(s.status.rawValue)]\tturns=\(s.turns)\tmount=\(s.mountDir)")
+                }
+            }
+            return 0
+
+        case .poolPrepare(let dir, let count, let json):
+            let client = makeClient()
+            let res: PoolPrepareResult = try await client.callTyped(
+                method: "pool.prepare",
+                params: PoolPrepareParams(dir: CastorPaths.canonicalPath(dir), count: count),
+                timeoutSec: 120.0
+            )
+            if json { printJSON(res) }
+            else { print("Prepared \(res.createdConvIds.count) slot(s) for \(res.mountDir): \(res.createdConvIds.joined(separator: ", "))") }
+            return 0
+
+        case .poolPrune(let keepPerMount, let dryRun, let convIds, let json):
+            let client = makeClient()
+            let res: PoolPruneResult = try await client.callTyped(
+                method: "pool.prune",
+                params: PoolPruneParams(keepPerMount: keepPerMount, dryRun: dryRun, convIds: convIds),
+                timeoutSec: 60.0
+            )
+            if json { printJSON(res) }
+            else {
+                print("Pool prune (\(dryRun ? "dry-run" : "applied")):")
+                print("  Candidates: \(res.candidateConvIds.count)")
+                print("  Deleted:    \(res.deletedConvIds.count)")
+                print("  Pending:    \(res.pendingConvIds.count)")
+            }
+            return 0
+
+        case .mountResolve(let dir, let json):
+            let client = makeClient()
+            let res: MountResolveResult = try await client.callTyped(
+                method: "mount.resolve",
+                params: MountResolveParams(dir: CastorPaths.canonicalPath(dir)),
+                timeoutSec: 15.0
+            )
+            if json { printJSON(res) }
+            else {
+                print("Target: \(res.targetDir)")
+                print("Mode:   \(res.folderMode)")
+                print("Mount:  \(res.mountDir ?? "(none)")")
+            }
+            return 0
+
+        case .installDaemon(let binaryPath, let dryRun):
+            let resolved = binaryPath ?? resolveCurrentBinaryPath()
+            let msg = try LaunchAgentManager.install(binaryPath: resolved, dryRun: dryRun)
+            print(msg)
+            return 0
+
+        case .uninstallDaemon(let dryRun):
+            let msg = try LaunchAgentManager.uninstall(dryRun: dryRun)
+            print(msg)
+            return 0
+
+        case .setupAgent(let agent, let binaryPath, let dryRun):
+            let resolved = binaryPath ?? resolveCurrentBinaryPath()
+            let plan = try AgentSetup.run(agent: agent, binaryPath: resolved, dryRun: dryRun)
+            print(plan.formattedSummary())
+            return 0
+
+        case .doctor(let dryRun, let json):
+            return await runDoctor(dryRun: dryRun, json: json)
+        }
+    } catch let err as CastorError {
+        printStderr("Error [\(err.code.rawValue)]: \(err.message)")
+        if let rem = err.remediation {
+            printStderr("Remediation: \(rem)")
+        }
+        return 1
+    } catch {
+        printStderr("Error: \(error.localizedDescription)")
+        return 1
+    }
+}
+
+let exitCode = await runCLI()
+Darwin.exit(exitCode)
