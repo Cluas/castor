@@ -35,6 +35,10 @@ let package = Package(
             name: "CastorMCP",
             dependencies: ["CastorProtocol"]
         ),
+        .target(
+            name: "CastorUI",
+            dependencies: ["CastorProtocol", "CastorAX", "CastorMCP"]
+        ),
         .executableTarget(
             name: "CastorCLI",
             dependencies: [
@@ -43,6 +47,7 @@ let package = Package(
                 "CastorAX",
                 "CastorDaemon",
                 "CastorMCP",
+                "CastorUI",
             ]
         ),
         .testTarget(

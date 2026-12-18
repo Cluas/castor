@@ -327,6 +327,18 @@ public enum AgentSetup {
         if let sourceDir {
             candidates.append(sourceDir.appendingPathComponent(skillName).appendingPathComponent("SKILL.md"))
         }
+        if let bundleRes = Bundle.main.resourceURL {
+            candidates.append(bundleRes.appendingPathComponent("skills").appendingPathComponent(skillName).appendingPathComponent("SKILL.md"))
+        }
+        if let execURL = Bundle.main.executableURL {
+            let bundleSkills = execURL
+                .deletingLastPathComponent()
+                .deletingLastPathComponent()
+                .appendingPathComponent("Resources/skills", isDirectory: true)
+                .appendingPathComponent(skillName)
+                .appendingPathComponent("SKILL.md")
+            candidates.append(bundleSkills)
+        }
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         candidates.append(cwd.appendingPathComponent("skills").appendingPathComponent(skillName).appendingPathComponent("SKILL.md"))
 

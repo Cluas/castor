@@ -46,6 +46,7 @@ public enum CLICommand: Sendable, Equatable {
     case uninstallDaemon(dryRun: Bool)
     case setupAgent(agent: AgentTarget, binaryPath: String?, dryRun: Bool)
     case doctor(dryRun: Bool, json: Bool)
+    case onboard(step: Int?, noOpenSettings: Bool, snapshotPath: String?)
 }
 
 public enum CLIParseError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -120,13 +121,17 @@ public enum CLIParser {
 
       doctor [--dry-run] [--json]
           Check daemon health, TCC accessibility trust, Gemini.app, and socket permissions.
+
+      onboard [--step <1|2|3>] [--no-open-settings] [--snapshot <path>]
+          Launch the interactive Castor setup window (drag-to-Accessibility & agent setup).
     """
 
     public static func parse(_ args: [String]) throws -> CLICommand {
-        guard let first = args.first else {
+        let filteredArgs = args.filter { !$0.hasPrefix("-psn_") }
+        guard let first = filteredArgs.first else {
             return .help
         }
-        let rest = Array(args.dropFirst())
+        let rest = Array(filteredArgs.dropFirst())
 
         switch first {
         case "-h", "--help", "help":
@@ -161,6 +166,8 @@ public enum CLIParser {
             return try parseSetupAgent(rest)
         case "doctor":
             return try parseDoctor(rest)
+        case "onboard", "setup-gui":
+            return try parseOnboard(rest)
         default:
             throw CLIParseError.unknownCommand(first)
         }
@@ -639,6 +646,32 @@ public enum CLIParser {
             }
         }
         return .doctor(dryRun: dryRun, json: json)
+    }
+
+    private static func parseOnboard(_ args: [String]) throws -> CLICommand {
+        var step: Int?
+        var noOpenSettings = false
+        var snapshotPath: String?
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--step":
+                let raw = try nextValue(args, index: &i, flag: "--step")
+                let parsed = try parsePositiveInt(raw, flag: "--step")
+                guard parsed >= 1 && parsed <= 3 else {
+                    throw CLIParseError.invalidArgument("--step must be 1, 2, or 3, got '\(raw)'")
+                }
+                step = parsed
+            case "--no-open-settings":
+                noOpenSettings = true
+            case "--snapshot":
+                snapshotPath = try nextValue(args, index: &i, flag: "--snapshot")
+            default:
+                throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for onboard")
+            }
+            i += 1
+        }
+        return .onboard(step: step, noOpenSettings: noOpenSettings, snapshotPath: snapshotPath)
     }
 
     // MARK: - Primitive Helpers

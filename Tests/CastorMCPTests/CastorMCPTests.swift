@@ -456,8 +456,12 @@ struct CastorMCPServerTests {
 
         // Wait briefly for background watcher to emit notifications/tasks/status
         try await Task.sleep(nanoseconds: 120_000_000)
-        let asyncNotifs = harness.readAvailableMessages(timeoutSec: 0.15)
-        let statusNotif = asyncNotifs.first { $0["method"]?.stringValue == "notifications/tasks/status" }
+        var allMsgs = createResps + harness.readAvailableMessages(timeoutSec: 0.15)
+        var statusNotif = allMsgs.first { $0["method"]?.stringValue == "notifications/tasks/status" }
+        if statusNotif == nil {
+            allMsgs += harness.readAvailableMessages(timeoutSec: 0.30)
+            statusNotif = allMsgs.first { $0["method"]?.stringValue == "notifications/tasks/status" }
+        }
         #expect(statusNotif?["params"]?["taskId"]?.stringValue == "task-1")
         #expect(statusNotif?["params"]?["status"]?.stringValue == "completed")
 
@@ -725,6 +729,15 @@ struct CLISetupTests {
         #expect(try CLIParser.parse(["uninstall-daemon", "--dry-run"]) == .uninstallDaemon(dryRun: true))
         #expect(try CLIParser.parse(["setup-agent", "--agent", "all", "--dry-run"]) == .setupAgent(agent: .all, binaryPath: nil, dryRun: true))
         #expect(try CLIParser.parse(["doctor", "--dry-run", "--json"]) == .doctor(dryRun: true, json: true))
+        #expect(try CLIParser.parse(["-psn_0_123456"]) == .help)
+        #expect(try CLIParser.parse(["onboard", "--step", "2", "--no-open-settings"]) ==
+            .onboard(step: 2, noOpenSettings: true, snapshotPath: nil))
+        #expect(try CLIParser.parse(["setup-gui", "--snapshot", "/tmp/snap.png"]) ==
+            .onboard(step: nil, noOpenSettings: false, snapshotPath: "/tmp/snap.png"))
+
+        #expect(throws: CLIParseError.self) {
+            _ = try CLIParser.parse(["onboard", "--step", "4"])
+        }
 
         #expect(throws: CLIParseError.self) {
             _ = try CLIParser.parse(["run", "--dir", "/tmp", "--brief", "hi", "--timeout", "0"])

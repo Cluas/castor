@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v, e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+
+jobs:
+  build-release:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Determine version
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            VERSION="${{ github.event.inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Run Swift Testing suite
+        run: |
+          if [ -d /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing ] && ! xcode-select -p | grep -q "Xcode.app"; then
+            swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing
+          else
+            swift test
+          fi
+
+      - name: Package signed Castor.app and DMG
+        id: package
+        run: |
+          CASTOR_VERSION="${{ steps.meta.outputs.version }}" ./scripts/package-dmg.sh
+          DMG="dist/Castor-${{ steps.meta.outputs.version }}-$(uname -m).dmg"
+          SHA="$(shasum -a 256 "$DMG" | awk '{print $1}')"
+          echo "$SHA  $(basename "$DMG")" > "${DMG}.sha256"
+          echo "dmg=$DMG" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ steps.package.outputs.dmg }}
+            ${{ steps.package.outputs.dmg }}.sha256
+
+  update-homebrew-tap:
+    needs: build-release
+    if: ${{ vars.HOMEBREW_TAP_REPO != '' && secrets.HOMEBREW_TAP_TOKEN != '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HOMEBREW_TAP_REPO }}
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: tap-repo
+
+      - name: Render and push Casks/castor.rb
+        run: |
+          VERSION="${{ needs.build-release.outputs.version }}"
+          SHA="${{ needs.build-release.outputs.sha256 }}"
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          mkdir -p tap-repo/Casks
+          sed -e "s|version \"0.1.0\"|version \"${VERSION}\"|g" \
+              -e "s|sha256 :no_check|sha256 \"${SHA}\"|g" \
+              -e "s|OWNER|${OWNER}|g" \
+              packaging/homebrew/castor.rb > tap-repo/Casks/castor.rb
+          cd tap-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/castor.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cask): update castor to ${VERSION}"
+            git push
+          fi

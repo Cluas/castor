@@ -181,6 +181,11 @@ struct CastorDaemonTests {
         #expect(detail.task.phase == .blocked)
         #expect(detail.receipt?.blocked == blocker)
 
+        let sawBlockedEvent = await waitUntil(timeoutSec: 2.0) {
+            let stateEvents = await collected.events.filter { $0.event == "task.state" && $0.taskId == task.taskId }
+            return stateEvents.contains(where: { $0.payload["phase"]?.stringValue == "blocked" })
+        }
+        #expect(sawBlockedEvent)
         let stateEvents = await collected.events.filter { $0.event == "task.state" && $0.taskId == task.taskId }
         let blockedEvent = stateEvents.first(where: { $0.payload["phase"]?.stringValue == "blocked" })
         #expect(blockedEvent?.payload["blocked"]?["suggested_command"]?.stringValue == "npm install")

@@ -3,3 +3,6 @@
 .DS_Store
 *.xcodeproj
 .castor/
+dist/
+*.dmg
+*.iconset/

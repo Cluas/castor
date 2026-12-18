@@ -6,6 +6,7 @@ import CastorStore
 import CastorAX
 import CastorDaemon
 import CastorMCP
+import CastorUI
 
 @discardableResult
 func printJSON<T: Encodable>(_ value: T) -> Bool {
@@ -208,7 +209,16 @@ final class CLILockedTaskBox: @unchecked Sendable {
 }
 
 func runCLI() async -> Int32 {
-    let args = Array(CommandLine.arguments.dropFirst())
+    let rawArgs = Array(CommandLine.arguments.dropFirst())
+    let args = rawArgs.filter { !$0.hasPrefix("-psn_") }
+    let launchedFromAppBundle = Bundle.main.bundleURL.pathExtension == "app" && isatty(STDIN_FILENO) == 0
+    if args.isEmpty && launchedFromAppBundle {
+        await MainActor.run {
+            CastorOnboardingApp.run(initialStep: 0, autoOpenSettings: true)
+        }
+        return 0
+    }
+
     let command: CLICommand
     do {
         command = try CLIParser.parse(args)
@@ -466,6 +476,21 @@ func runCLI() async -> Int32 {
 
         case .doctor(let dryRun, let json):
             return await runDoctor(dryRun: dryRun, json: json)
+
+        case .onboard(let step, let noOpenSettings, let snapshotPath):
+            let zeroBasedStep = max(0, (step ?? 1) - 1)
+            if let snapshotPath {
+                let outURL = URL(fileURLWithPath: CastorPaths.canonicalPath(snapshotPath), isDirectory: false)
+                try await MainActor.run {
+                    try CastorOnboardingApp.renderSnapshot(to: outURL, step: zeroBasedStep)
+                }
+                print(outURL.path)
+                return 0
+            }
+            await MainActor.run {
+                CastorOnboardingApp.run(initialStep: zeroBasedStep, autoOpenSettings: !noOpenSettings)
+            }
+            return 0
         }
     } catch let err as CastorError {
         printStderr("Error [\(err.code.rawValue)]: \(err.message)")
