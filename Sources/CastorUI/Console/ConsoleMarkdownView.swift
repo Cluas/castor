@@ -399,7 +399,7 @@ internal struct ConsoleMarkdownView: View {
                         HStack(spacing: 4) {
                             Image(systemName: "doc.on.doc")
                                 .font(.system(size: 9))
-                            Text("Copy")
+                            Text(L("Copy", zh: "复制"))
                                 .font(.system(size: 10, weight: .semibold))
                         }
                         .foregroundStyle(ConsolePalette.textSecondary)

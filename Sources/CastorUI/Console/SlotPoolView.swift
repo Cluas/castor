@@ -21,6 +21,7 @@ public struct SlotPoolView: View {
     }
 
     public var body: some View {
+        let _ = store.appLanguage
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerRow
@@ -48,17 +49,20 @@ public struct SlotPoolView: View {
     private var headerRow: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Gemini Sessions")
+                Text(L("Gemini Sessions", zh: "Gemini 会话管理"))
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(ConsolePalette.textPrimary)
-                Text("Manage reusable background chats, prepare sessions in advance, and clear unused history.")
+                Text(L(
+                    "Manage reusable background chats, prepare sessions in advance, and clear unused history.",
+                    zh: "管理可复用的后台会话、提前预热窗口，并自动或手动清理过期历史记录。"
+                ))
                     .font(.system(size: 12.5))
                     .foregroundStyle(ConsolePalette.textSecondary)
             }
 
             Spacer()
 
-            ConsoleActionButton("Refresh", icon: "arrow.clockwise", style: .glass, compact: true) {
+            ConsoleActionButton(L("Refresh", zh: "刷新"), icon: "arrow.clockwise", style: .glass, compact: true) {
                 if !store.isSnapshot {
                     Task { @MainActor in
                         await store.refreshAll(quiet: false)
@@ -75,26 +79,26 @@ public struct SlotPoolView: View {
 
         return HStack(spacing: 12) {
             poolStatCard(
-                title: "Active Account",
+                title: L("Active Account", zh: "当前账号"),
                 value: store.profileDisplayName,
                 icon: "person.crop.circle.fill",
                 tint: ConsolePalette.indigoGlow
             )
             poolStatCard(
-                title: "Sessions",
-                value: "\(slots.count) Total",
+                title: L("Sessions", zh: "会话总数"),
+                value: L("\(slots.count) Total", zh: "共 \(slots.count) 个"),
                 icon: "square.stack.3d.up.fill",
                 tint: ConsolePalette.cyanGlow
             )
             poolStatCard(
-                title: "Status",
-                value: "\(idleCount) Ready · \(busyCount) Working",
+                title: L("Status", zh: "运行状态"),
+                value: L("\(idleCount) Ready · \(busyCount) Working", zh: "\(idleCount) 就绪 · \(busyCount) 执行中"),
                 icon: "bolt.circle.fill",
                 tint: ConsolePalette.emerald
             )
             poolStatCard(
-                title: "Attention",
-                value: attentionCount == 0 ? "All Clear" : "\(attentionCount) Flagged",
+                title: L("Attention", zh: "待处理"),
+                value: attentionCount == 0 ? L("All Clear", zh: "全部正常") : L("\(attentionCount) Flagged", zh: "\(attentionCount) 项待确认"),
                 icon: "exclamationmark.triangle.fill",
                 tint: attentionCount > 0 ? ConsolePalette.amber : ConsolePalette.emerald
             )
@@ -136,13 +140,13 @@ public struct SlotPoolView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.cyanGlow)
 
-                Text("Prepare:")
+                Text(L("Prepare:", zh: "预热："))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textSecondary)
 
                 Menu {
                     if store.availableConnectedFolders.isEmpty {
-                        Button("No connected folders") {}
+                        Button(L("No connected folders", zh: "暂无已授权目录")) {}
                     } else {
                         ForEach(store.availableConnectedFolders, id: \.self) { folder in
                             Button(ConsolePathFormatter.tilde(folder)) {
@@ -152,7 +156,7 @@ public struct SlotPoolView: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Text(store.prepareDir.isEmpty ? "Choose Folder" : ConsolePathFormatter.tilde(store.prepareDir))
+                        Text(store.prepareDir.isEmpty ? L("Choose Folder", zh: "选择目录") : ConsolePathFormatter.tilde(store.prepareDir))
                             .font(.system(size: 11.5, design: .monospaced))
                             .lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down")
@@ -193,7 +197,7 @@ public struct SlotPoolView: View {
                 }
 
                 ConsoleActionButton(
-                    store.isPreparingSlot ? "Creating..." : "Create",
+                    store.isPreparingSlot ? L("Creating...", zh: "创建中...") : L("Create", zh: "创建"),
                     style: .primary,
                     compact: true,
                     disabled: store.isPreparingSlot || store.prepareDir.isEmpty
@@ -211,7 +215,7 @@ public struct SlotPoolView: View {
 
             // Clean Up Card
             HStack(spacing: 8) {
-                Text("Keep per folder:")
+                Text(L("Keep per folder:", zh: "每目录保留："))
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textSecondary)
 
@@ -247,7 +251,7 @@ public struct SlotPoolView: View {
                 }
 
                 ConsoleActionButton(
-                    store.isPruning ? "Checking..." : "Clean Up",
+                    store.isPruning ? L("Checking...", zh: "检查中...") : L("Clean Up", zh: "清理冗余"),
                     icon: "trash",
                     style: .glass,
                     compact: true,
@@ -274,19 +278,22 @@ public struct SlotPoolView: View {
                 .font(.system(size: 15))
                 .foregroundStyle(ConsolePalette.amber)
 
-            Text("\(preview.candidateConvIds.count) idle session(s) exceed your limit of \(store.pruneKeepPerMount) per folder.")
+            Text(L(
+                "\(preview.candidateConvIds.count) idle session(s) exceed your limit of \(store.pruneKeepPerMount) per folder.",
+                zh: "共有 \(preview.candidateConvIds.count) 个闲置会话超出「每目录保留 \(store.pruneKeepPerMount) 个」上限。"
+            ))
                 .font(.system(size: 12))
                 .foregroundStyle(ConsolePalette.textPrimary)
                 .lineLimit(2)
 
             Spacer()
 
-            ConsoleActionButton("Dismiss", style: .glass, compact: true) {
+            ConsoleActionButton(L("Dismiss", zh: "忽略"), style: .glass, compact: true) {
                 store.prunePreview = nil
             }
 
             ConsoleActionButton(
-                store.isPruning ? "Deleting..." : "Delete Unused",
+                store.isPruning ? L("Deleting...", zh: "删除中...") : L("Delete Unused", zh: "确认清理"),
                 icon: "trash.fill",
                 style: .danger,
                 compact: true,
@@ -309,10 +316,13 @@ public struct SlotPoolView: View {
             Image(systemName: "square.stack.3d.up.slash")
                 .font(.system(size: 28))
                 .foregroundStyle(ConsolePalette.textMuted)
-            Text("No active Gemini sessions")
+            Text(L("No active Gemini sessions", zh: "暂无活跃 Gemini 会话"))
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(ConsolePalette.textPrimary)
-            Text("Sessions are created automatically when you run a task, or you can prepare one above.")
+            Text(L(
+                "Sessions are created automatically when you run a task, or you can prepare one above.",
+                zh: "当你派发任务时会自动创建会话，也可以通过上方「预热」提前创建。"
+            ))
                 .font(.system(size: 12))
                 .foregroundStyle(ConsolePalette.textMuted)
         }
@@ -332,7 +342,7 @@ public struct SlotPoolView: View {
                     .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(ConsolePalette.cyanGlow)
                 Spacer()
-                Text("\(slots.count) session\(slots.count == 1 ? "" : "s")")
+                Text(L("\(slots.count) session\(slots.count == 1 ? "" : "s")", zh: "\(slots.count) 个会话"))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(ConsolePalette.textMuted)
             }
@@ -375,17 +385,17 @@ public struct SlotPoolView: View {
                 }
 
                 HStack(spacing: 12) {
-                    Text("\(slot.turns) / 15 turns")
+                    Text(L("\(slot.turns) / 15 turns", zh: "已复用 \(slot.turns) / 15 轮"))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(ConsolePalette.textSecondary)
 
                     if let reservedUntil = slot.reservedUntil {
-                        Text("Kept for \(ConsoleDurationFormatter.remaining(until: reservedUntil))")
+                        Text(L("Kept for \(ConsoleDurationFormatter.remaining(until: reservedUntil))", zh: "保留窗口：\(ConsoleDurationFormatter.remaining(until: reservedUntil))"))
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(ConsolePalette.textMuted)
                     }
 
-                    Text("Last used \(ConsoleDurationFormatter.shortTime(slot.lastUsedAt))")
+                    Text(L("Last used \(ConsoleDurationFormatter.shortTime(slot.lastUsedAt))", zh: "最近使用 \(ConsoleDurationFormatter.shortTime(slot.lastUsedAt))"))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
@@ -398,7 +408,7 @@ public struct SlotPoolView: View {
                     store.jumpToTask(taskId)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("View Task")
+                        Text(L("View Task", zh: "查看任务"))
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 9.5))
                     }
@@ -412,7 +422,7 @@ public struct SlotPoolView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .buttonStyle(.plain)
             } else if slot.status != .busy && slot.status != .retired {
-                ConsoleActionButton("Delete", icon: "trash", style: .danger, compact: true, disabled: store.isPruning) {
+                ConsoleActionButton(L("Delete", zh: "删除"), icon: "trash", style: .danger, compact: true, disabled: store.isPruning) {
                     store.applyPrune(convIds: [slot.convId])
                 }
             }

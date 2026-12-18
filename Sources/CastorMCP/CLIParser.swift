@@ -46,8 +46,8 @@ public enum CLICommand: Sendable, Equatable {
     case uninstallDaemon(dryRun: Bool)
     case setupAgent(agent: AgentTarget, binaryPath: String?, dryRun: Bool)
     case doctor(dryRun: Bool, json: Bool)
-    case onboard(step: Int?, noOpenSettings: Bool, snapshotPath: String?, hud: Bool = false)
-    case console(tab: String?, snapshotPath: String?, showNewTask: Bool = false)
+    case onboard(step: Int?, noOpenSettings: Bool, snapshotPath: String?, hud: Bool = false, lang: String? = nil)
+    case console(tab: String?, snapshotPath: String?, showNewTask: Bool = false, lang: String? = nil)
 }
 
 public enum CLIParseError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -65,7 +65,7 @@ public enum CLIParseError: Error, Sendable, Equatable, CustomStringConvertible {
 }
 
 public enum CLIParser {
-    public static let version = "0.1.0"
+    public static let version = CastorVersion.current
 
     public static let helpText = """
     castor \(version) — Native Swift 6 Task-Mode Dispatcher & MCP Server for Gemini.app
@@ -123,10 +123,10 @@ public enum CLIParser {
       doctor [--dry-run] [--json]
           Check daemon health, TCC accessibility trust, Gemini.app, and socket permissions.
 
-      onboard [--step <1|2>] [--no-open-settings] [--snapshot <path>] [--hud]
+      onboard [--step <1|2>] [--no-open-settings] [--snapshot <path>] [--hud] [--lang <auto|en|zh>]
           Launch the interactive Castor setup window (drag-to-Accessibility & agent setup).
 
-      console [--tab <tasks|pool|integrations>] [--new-task] [--snapshot <path>]
+      console [--tab <tasks|pool|integrations>] [--new-task] [--snapshot <path>] [--lang <auto|en|zh>]
           Launch the Castor Console control center (or render a UI snapshot).
     """
 
@@ -659,6 +659,7 @@ public enum CLIParser {
         var noOpenSettings = false
         var snapshotPath: String?
         var hud = false
+        var lang: String?
         var i = 0
         while i < args.count {
             switch args[i] {
@@ -675,18 +676,22 @@ public enum CLIParser {
                 snapshotPath = try nextValue(args, index: &i, flag: "--snapshot")
             case "--hud":
                 hud = true
+            case "--lang":
+                let raw = try nextValue(args, index: &i, flag: "--lang")
+                lang = try validateLanguageOption(raw, flag: "--lang")
             default:
                 throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for onboard")
             }
             i += 1
         }
-        return .onboard(step: step, noOpenSettings: noOpenSettings, snapshotPath: snapshotPath, hud: hud)
+        return .onboard(step: step, noOpenSettings: noOpenSettings, snapshotPath: snapshotPath, hud: hud, lang: lang)
     }
 
     private static func parseConsole(_ args: [String]) throws -> CLICommand {
         var tab: String?
         var snapshotPath: String?
         var showNewTask = false
+        var lang: String?
         var i = 0
         while i < args.count {
             switch args[i] {
@@ -700,12 +705,27 @@ public enum CLIParser {
                 snapshotPath = try nextValue(args, index: &i, flag: "--snapshot")
             case "--new-task":
                 showNewTask = true
+            case "--lang":
+                let raw = try nextValue(args, index: &i, flag: "--lang")
+                lang = try validateLanguageOption(raw, flag: "--lang")
             default:
                 throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for console")
             }
             i += 1
         }
-        return .console(tab: tab, snapshotPath: snapshotPath, showNewTask: showNewTask)
+        return .console(tab: tab, snapshotPath: snapshotPath, showNewTask: showNewTask, lang: lang)
+    }
+
+    private static func validateLanguageOption(_ raw: String, flag: String) throws -> String {
+        let normalized = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        let allowed: Set<String> = ["auto", "system", "en", "en-us", "en-gb", "zh", "zh-cn", "zh-hans", "zh-hans-cn"]
+        guard allowed.contains(normalized) else {
+            throw CLIParseError.invalidArgument("\(flag) must be auto, en, or zh, got '\(raw)'")
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Primitive Helpers

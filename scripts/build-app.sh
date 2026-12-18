@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${CASTOR_VERSION:-0.1.0}"
+VERSION="${CASTOR_VERSION:-0.1.1}"
 OUT_APP="${1:-$ROOT_DIR/dist/Castor.app}"
 if [[ -n "${CASTOR_SIGN_IDENTITY:-}" ]]; then
   SIGN_IDENTITY="$CASTOR_SIGN_IDENTITY"
@@ -49,6 +49,11 @@ cat > "$OUT_APP/Contents/Info.plist" <<EOF
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh_CN</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>Castor</string>
     <key>CFBundleExecutable</key>

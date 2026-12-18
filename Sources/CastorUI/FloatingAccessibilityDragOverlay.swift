@@ -124,7 +124,9 @@ public final class DraggableAppRowNSView: NSView, NSDraggingSource {
         )
         title.draw(at: titleOrigin, withAttributes: titleAttrs)
 
-        let hint = (isDraggingNow ? "Drop in list ↑" : "Drag ↑") as NSString
+        let hint = (isDraggingNow
+            ? L("Drop in list ↑", zh: "拖放至上方列表 ↑")
+            : L("Drag ↑", zh: "向上拖拽 ↑")) as NSString
         let hintColor = (isHovered || isDraggingNow)
             ? NSColor(calibratedRed: 0.34, green: 0.86, blue: 1.00, alpha: 0.92)
             : NSColor.white.withAlphaComponent(0.45)
@@ -232,9 +234,12 @@ public struct DraggableAppRowView: NSViewRepresentable {
     public let appURL: URL
     @Binding public var isDragging: Bool
 
-    public init(appURL: URL, isDragging: Binding<Bool>) {
+    public var appLanguage: AppLanguage
+
+    public init(appURL: URL, isDragging: Binding<Bool>, appLanguage: AppLanguage = CastorLocalization.language) {
         self.appURL = appURL
         self._isDragging = isDragging
+        self.appLanguage = appLanguage
     }
 
     public func makeNSView(context: Context) -> DraggableAppRowNSView {
@@ -256,6 +261,7 @@ public struct DraggableAppRowView: NSViewRepresentable {
                 isDragging = dragging
             }
         }
+        nsView.needsDisplay = true
     }
 }
 
@@ -264,6 +270,7 @@ public struct DraggableAppRowView: NSViewRepresentable {
 @MainActor
 public final class FloatingHUDState: ObservableObject {
     @Published public var isDragging: Bool = false
+    @Published public var appLanguage: AppLanguage = CastorLocalization.language
 
     public init() {}
 }
@@ -298,6 +305,7 @@ public struct FloatingAccessibilityDragHUDView: View {
                 return CGFloat(sin(context.date.timeIntervalSinceReferenceDate * 3.4) * 2.5)
             }()
 
+            let _ = state.appLanguage
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "arrow.up")
@@ -306,7 +314,10 @@ public struct FloatingAccessibilityDragHUDView: View {
                         .offset(y: bobOffset)
                         .padding(.top, 2)
 
-                    Text("Drag and drop Castor into the Accessibility list above")
+                    Text(L(
+                        "Drag and drop Castor into the Accessibility list above",
+                        zh: "将 Castor 拖放到上方的「辅助功能」列表中"
+                    ))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.95))
                         .lineLimit(2)
@@ -327,7 +338,7 @@ public struct FloatingAccessibilityDragHUDView: View {
                 if isSnapshot {
                     snapshotRow
                 } else {
-                    DraggableAppRowView(appURL: appURL, isDragging: $state.isDragging)
+                    DraggableAppRowView(appURL: appURL, isDragging: $state.isDragging, appLanguage: state.appLanguage)
                         .frame(height: 44)
                 }
             }
@@ -369,7 +380,7 @@ public struct FloatingAccessibilityDragHUDView: View {
 
             Spacer()
 
-            Text("Drag ↑")
+            Text(L("Drag ↑", zh: "向上拖拽 ↑"))
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(.white.opacity(0.45))
         }
@@ -395,6 +406,7 @@ public final class FloatingAccessibilityDragController {
     private weak var mainWindow: NSWindow?
     private var panel: NSPanel?
     private var pollTimer: Timer?
+    private var languageObserver: NSObjectProtocol?
     private var userDismissed: Bool = false
 
     public init(viewModel: OnboardingViewModel, mainWindow: NSWindow?) {
@@ -403,6 +415,18 @@ public final class FloatingAccessibilityDragController {
     }
 
     public func start() {
+        hudState.appLanguage = CastorLocalization.language
+        if languageObserver == nil {
+            languageObserver = NotificationCenter.default.addObserver(
+                forName: CastorLocalization.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.hudState.appLanguage = CastorLocalization.language
+                }
+            }
+        }
         ensurePanel()
         if pollTimer == nil {
             let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -434,6 +458,10 @@ public final class FloatingAccessibilityDragController {
     }
 
     public func stop() {
+        if let obs = languageObserver {
+            NotificationCenter.default.removeObserver(obs)
+            languageObserver = nil
+        }
         pollTimer?.invalidate()
         pollTimer = nil
         panel?.orderOut(nil)

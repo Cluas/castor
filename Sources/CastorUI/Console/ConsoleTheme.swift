@@ -46,6 +46,17 @@ internal enum ConsolePathFormatter {
 internal enum ConsoleDurationFormatter {
     static func format(seconds: Double) -> String {
         let total = max(0, Int(seconds.rounded()))
+        if CastorLocalization.language == .zhHans {
+            if total < 60 { return "\(total)秒" }
+            let mins = total / 60
+            let secs = total % 60
+            if mins < 60 {
+                return secs > 0 ? "\(mins)分\(secs)秒" : "\(mins)分钟"
+            }
+            let hrs = mins / 60
+            let remMins = mins % 60
+            return remMins > 0 ? "\(hrs)小时\(remMins)分" : "\(hrs)小时"
+        }
         if total < 60 { return "\(total)s" }
         let mins = total / 60
         let secs = total % 60
@@ -69,27 +80,28 @@ internal enum ConsoleDurationFormatter {
 
     static func remaining(until future: Date) -> String {
         let sec = future.timeIntervalSinceNow
-        if sec <= 0 { return "expired" }
-        return format(seconds: sec) + " left"
+        if sec <= 0 { return L("expired", zh: "已过期") }
+        let dur = format(seconds: sec)
+        return L("\(dur) left", zh: "剩余 \(dur)")
     }
 }
 
 internal extension TaskPhase {
     var displayLabel: String {
         switch self {
-        case .queued: return "Queued"
-        case .leasing: return "Preparing"
-        case .dispatching: return "Starting"
-        case .running: return "Running"
-        case .needsAttention: return "Needs Attention"
-        case .verifying: return "Finishing"
-        case .done: return "Done"
-        case .partial: return "Partial"
-        case .blocked: return "Blocked"
-        case .failed: return "Failed"
-        case .cancelled: return "Cancelled"
-        case .timeout: return "Timed Out"
-        case .lost: return "Disconnected"
+        case .queued: return L("Queued", zh: "排队中")
+        case .leasing: return L("Preparing", zh: "准备中")
+        case .dispatching: return L("Starting", zh: "启动中")
+        case .running: return L("Running", zh: "执行中")
+        case .needsAttention: return L("Needs Attention", zh: "待确认")
+        case .verifying: return L("Finishing", zh: "收尾中")
+        case .done: return L("Done", zh: "已完成")
+        case .partial: return L("Partial", zh: "部分完成")
+        case .blocked: return L("Blocked", zh: "已阻塞")
+        case .failed: return L("Failed", zh: "失败")
+        case .cancelled: return L("Cancelled", zh: "已取消")
+        case .timeout: return L("Timed Out", zh: "已超时")
+        case .lost: return L("Disconnected", zh: "已断开")
         }
     }
 
@@ -133,11 +145,11 @@ internal extension TaskPhase {
 internal extension SlotStatus {
     var displayLabel: String {
         switch self {
-        case .idle: return "Ready"
-        case .busy: return "Active"
-        case .needsAttention: return "Needs Attention"
-        case .mountMismatch: return "Folder Changed"
-        case .retired: return "Archived"
+        case .idle: return L("Ready", zh: "就绪")
+        case .busy: return L("Active", zh: "运行中")
+        case .needsAttention: return L("Needs Attention", zh: "待确认")
+        case .mountMismatch: return L("Folder Changed", zh: "目录已变更")
+        case .retired: return L("Archived", zh: "已归档")
         }
     }
 
@@ -316,9 +328,9 @@ internal enum ConsoleDisplayFormatter {
         if working.hasPrefix("c_") {
             working = String(working.dropFirst(2))
         }
-        guard !working.isEmpty else { return "Chat" }
+        guard !working.isEmpty else { return L("Chat", zh: "会话") }
         let short = working.count <= 6 ? working : String(working.suffix(6))
-        return "Chat #\(short)"
+        return L("Chat #\(short)", zh: "会话 #\(short)")
     }
 
     static func cleanModelName(_ raw: String?) -> String? {
@@ -343,7 +355,7 @@ internal enum ConsoleDisplayFormatter {
     static func shortTaskLabel(_ taskId: String) -> String {
         let tokens = taskId.split(whereSeparator: { $0 == "-" || $0 == "_" }).filter { !$0.isEmpty }
         let candidate = tokens.last.map(String.init) ?? taskId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !candidate.isEmpty else { return "Task" }
+        guard !candidate.isEmpty else { return L("Task", zh: "任务") }
         let short = candidate.count <= 6 ? candidate : String(candidate.prefix(6))
         return "#\(short)"
     }
@@ -439,41 +451,41 @@ internal enum ConsoleDisplayFormatter {
     static func friendlyErrorTitle(_ code: CastorErrorCode) -> String {
         switch code {
         case .tccDenied:
-            return "Accessibility Permission Needed"
+            return L("Accessibility Permission Needed", zh: "需要授予辅助功能权限")
         case .screenLocked:
-            return "Mac Screen Is Locked"
+            return L("Mac Screen Is Locked", zh: "Mac 屏幕已锁定")
         case .displayAsleep:
-            return "Display Is Asleep"
+            return L("Display Is Asleep", zh: "显示器已休眠")
         case .geminiNotInstalled:
-            return "Gemini App Not Installed"
+            return L("Gemini App Not Installed", zh: "未安装 Gemini.app")
         case .geminiNotRunning:
-            return "Gemini App Not Running"
+            return L("Gemini App Not Running", zh: "Gemini.app 未运行")
         case .windowUnavailable:
-            return "Gemini Window Unavailable"
+            return L("Gemini Window Unavailable", zh: "Gemini 窗口不可用")
         case .unmountedDir:
-            return "Folder Not Connected"
+            return L("Folder Not Connected", zh: "文件夹未授权关联")
         case .poolExhausted:
-            return "All Gemini Sessions Busy"
+            return L("All Gemini Sessions Busy", zh: "所有 Gemini 会话正忙")
         case .maybeSent:
-            return "Delivery Could Not Be Confirmed"
+            return L("Delivery Could Not Be Confirmed", zh: "无法确认指令是否送达")
         case .convUnhealthy:
-            return "Confirmation or Reset Needed"
+            return L("Confirmation or Reset Needed", zh: "需要确认或重置会话")
         case .convLost:
-            return "Gemini Session Unavailable"
+            return L("Gemini Session Unavailable", zh: "Gemini 会话不可用")
         case .modelUnavailable:
-            return "Selected Model Unavailable"
+            return L("Selected Model Unavailable", zh: "所选模型不可用")
         case .invalidArgs:
-            return "Invalid Task Settings"
+            return L("Invalid Task Settings", zh: "任务参数无效")
         case .notFound:
-            return "Task Not Found"
+            return L("Task Not Found", zh: "未找到对应任务")
         case .timeout:
-            return "Task Timed Out"
+            return L("Task Timed Out", zh: "任务执行超时")
         case .cancelled:
-            return "Task Cancelled"
+            return L("Task Cancelled", zh: "任务已取消")
         case .daemonUnavailable:
-            return "Background Service Unavailable"
+            return L("Background Service Unavailable", zh: "后台服务不可用")
         case .internalError:
-            return "Unable to Complete Task"
+            return L("Unable to Complete Task", zh: "任务未能完成")
         }
     }
 
@@ -483,21 +495,21 @@ internal enum ConsoleDisplayFormatter {
         }
         switch trimmed.lowercased() {
         case "done", "ok":
-            return "Completed"
+            return L("Completed", zh: "已完成")
         case "active", "running":
-            return "Running"
+            return L("Running", zh: "运行中")
         case "tool_confirm":
-            return "Waiting for approval"
+            return L("Waiting for approval", zh: "等待操作确认")
         case "failed":
-            return "Failed"
+            return L("Failed", zh: "失败")
         case "timeout":
-            return "Timed out"
+            return L("Timed out", zh: "已超时")
         case "cancelled":
-            return "Cancelled"
+            return L("Cancelled", zh: "已取消")
         case "blocked":
-            return "Blocked"
+            return L("Blocked", zh: "已阻塞")
         case "partial":
-            return "Partial"
+            return L("Partial", zh: "部分完成")
         default:
             return trimmed.replacingOccurrences(of: "_", with: " ").capitalized
         }
@@ -521,80 +533,81 @@ internal enum ConsoleDisplayFormatter {
         case "phase.queued", "queued":
             let lower = rawMessage.lowercased()
             let msg = (rawMessage.isEmpty || lower.contains("cli") || lower.contains("mcp") || lower.contains("task queued"))
-                ? "Task queued"
+                ? L("Task queued", zh: "任务已加入队列")
                 : sanitize(rawMessage)
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Queued", tint: ConsolePalette.cyanGlow, message: msg, isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Queued", zh: "已入队"), tint: ConsolePalette.cyanGlow, message: msg, isInternal: false)
 
         case "phase.leasing", "leasing":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Preparing", tint: ConsolePalette.cyanGlow, message: "Preparing Gemini session", isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Preparing", zh: "准备中"), tint: ConsolePalette.cyanGlow, message: L("Preparing Gemini session", zh: "正在准备 Gemini 会话"), isInternal: false)
 
         case "phase.dispatching", "dispatching":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Starting", tint: ConsolePalette.cyanGlow, message: "Sending instructions to Gemini", isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Starting", zh: "启动中"), tint: ConsolePalette.cyanGlow, message: L("Sending instructions to Gemini", zh: "正在向 Gemini 发送任务说明"), isInternal: false)
 
         case "phase.running", "running":
             let lower = rawMessage.lowercased()
             if lower.contains("done.json") || lower.contains("nudge") {
-                return FriendlyTimelineEvent(ts: event.ts, badge: "Syncing", tint: ConsolePalette.textMuted, message: "Waiting for final response", isInternal: true)
+                return FriendlyTimelineEvent(ts: event.ts, badge: L("Syncing", zh: "同步中"), tint: ConsolePalette.textMuted, message: L("Waiting for final response", zh: "正在等待最终结果"), isInternal: true)
             }
             if lower.contains("dispatched to conversation") || rawMessage.contains("CTP/1") || rawMessage.contains("GeminiAXDriver") {
-                return FriendlyTimelineEvent(ts: event.ts, badge: "Running", tint: ConsolePalette.cyanGlow, message: "Running in Gemini", isInternal: false)
+                return FriendlyTimelineEvent(ts: event.ts, badge: L("Running", zh: "执行中"), tint: ConsolePalette.cyanGlow, message: L("Running in Gemini", zh: "正在 Gemini 后台执行"), isInternal: false)
             }
             if lower.contains("attention resolved") {
-                return FriendlyTimelineEvent(ts: event.ts, badge: "Resumed", tint: ConsolePalette.emerald, message: "Resumed after confirmation", isInternal: false)
+                return FriendlyTimelineEvent(ts: event.ts, badge: L("Resumed", zh: "已恢复"), tint: ConsolePalette.emerald, message: L("Resumed after confirmation", zh: "确认完成后已恢复执行"), isInternal: false)
             }
             let cleaned = sanitize(rawMessage)
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Running", tint: ConsolePalette.cyanGlow, message: cleaned.isEmpty ? "Running in Gemini" : cleaned, isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Running", zh: "执行中"), tint: ConsolePalette.cyanGlow, message: cleaned.isEmpty ? L("Running in Gemini", zh: "正在 Gemini 后台执行") : cleaned, isInternal: false)
 
         case "phase.verifying", "verifying":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Finishing", tint: ConsolePalette.cyanGlow, message: "Collecting final response", isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Finishing", zh: "收尾中"), tint: ConsolePalette.cyanGlow, message: L("Collecting final response", zh: "正在整理并校验输出"), isInternal: false)
 
         case "task.nudge", "ctp.receipt_rejected", "ctp.heartbeat":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Sync", tint: ConsolePalette.textMuted, message: "Checking task completion status", isInternal: true)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Sync", zh: "同步"), tint: ConsolePalette.textMuted, message: L("Checking task completion status", zh: "正在检查任务完成状态"), isInternal: true)
 
         case "task.steer":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Guidance", tint: ConsolePalette.amber, message: sanitize(rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Guidance", zh: "纠偏"), tint: ConsolePalette.amber, message: sanitize(rawMessage), isInternal: false)
 
         case "task.steer_warning":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Notice", tint: ConsolePalette.amber, message: "Guidance saved; Gemini will pick it up shortly.", isInternal: true)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Notice", zh: "提示"), tint: ConsolePalette.amber, message: L("Guidance saved; Gemini will pick it up shortly.", zh: "纠偏内容已记录，Gemini 稍后将自动读取。"), isInternal: true)
 
         case "attention.handled":
-            let msg = sanitize(rawMessage).replacingOccurrences(of: "Auto-allowed tool:", with: "Approved tool:")
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Approved", tint: ConsolePalette.emerald, message: msg.isEmpty ? "Confirmation handled" : msg, isInternal: false)
+            let msg = sanitize(rawMessage)
+                .replacingOccurrences(of: "Auto-allowed tool:", with: L("Approved tool:", zh: "已自动放行工具："))
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Approved", zh: "已确认"), tint: ConsolePalette.emerald, message: msg.isEmpty ? L("Confirmation handled", zh: "已处理确认请求") : msg, isInternal: false)
 
         case "phase.needs_attention", "needs_attention":
-            let msg = rawMessage.isEmpty ? "Waiting for confirmation in Gemini" : sanitize(rawMessage)
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Action Needed", tint: ConsolePalette.amber, message: msg, isInternal: false)
+            let msg = rawMessage.isEmpty ? L("Waiting for confirmation in Gemini", zh: "正在等待 Gemini 界面中的操作确认") : sanitize(rawMessage)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Action Needed", zh: "待确认"), tint: ConsolePalette.amber, message: msg, isInternal: false)
 
         case "phase.done", "done":
-            let msg = rawMessage.lowercased().contains("receipt validated") ? "Task completed" : sanitize(rawMessage)
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Completed", tint: ConsolePalette.emerald, message: msg.isEmpty ? "Task completed" : msg, isInternal: false)
+            let msg = rawMessage.lowercased().contains("receipt validated") ? L("Task completed", zh: "任务已完成") : sanitize(rawMessage)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Completed", zh: "已完成"), tint: ConsolePalette.emerald, message: msg.isEmpty ? L("Task completed", zh: "任务已完成") : msg, isInternal: false)
 
         case "phase.failed", "failed":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Failed", tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? "Task failed" : rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Failed", zh: "失败"), tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? L("Task failed", zh: "任务执行失败") : rawMessage), isInternal: false)
 
         case "phase.timeout", "timeout":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Timed Out", tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? "Task reached its time limit" : rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Timed Out", zh: "已超时"), tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? L("Task reached its time limit", zh: "任务达到超时时间限制") : rawMessage), isInternal: false)
 
         case "phase.cancelled", "cancelled":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Cancelled", tint: ConsolePalette.textSecondary, message: sanitize(rawMessage.isEmpty ? "Task was cancelled" : rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Cancelled", zh: "已取消"), tint: ConsolePalette.textSecondary, message: sanitize(rawMessage.isEmpty ? L("Task was cancelled", zh: "任务已取消") : rawMessage), isInternal: false)
 
         case "phase.blocked", "blocked":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Blocked", tint: ConsolePalette.amber, message: sanitize(rawMessage.isEmpty ? "Task needs input to continue" : rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Blocked", zh: "已阻塞"), tint: ConsolePalette.amber, message: sanitize(rawMessage.isEmpty ? L("Task needs input to continue", zh: "任务需要补充信息后继续") : rawMessage), isInternal: false)
 
         case "phase.partial", "partial":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Partial", tint: ConsolePalette.amber, message: sanitize(rawMessage.isEmpty ? "Completed with partial results" : rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Partial", zh: "部分完成"), tint: ConsolePalette.amber, message: sanitize(rawMessage.isEmpty ? L("Completed with partial results", zh: "任务部分完成") : rawMessage), isInternal: false)
 
         case "phase.lost", "lost":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Disconnected", tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? "Connection to Gemini session was lost" : rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Disconnected", zh: "已断开"), tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? L("Connection to Gemini session was lost", zh: "与 Gemini 会话的连接已断开") : rawMessage), isInternal: false)
 
         case "ctp.progress":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Progress", tint: ConsolePalette.cyanGlow, message: sanitize(rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Progress", zh: "进展"), tint: ConsolePalette.cyanGlow, message: sanitize(rawMessage), isInternal: false)
 
         case "ctp.milestone":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Milestone", tint: ConsolePalette.emerald, message: sanitize(rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Milestone", zh: "里程碑"), tint: ConsolePalette.emerald, message: sanitize(rawMessage), isInternal: false)
 
         case "ctp.blocked":
-            return FriendlyTimelineEvent(ts: event.ts, badge: "Blocked", tint: ConsolePalette.amber, message: sanitize(rawMessage), isInternal: false)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Blocked", zh: "阻塞"), tint: ConsolePalette.amber, message: sanitize(rawMessage), isInternal: false)
 
         default:
             var badge = type
@@ -605,7 +618,7 @@ internal enum ConsoleDisplayFormatter {
                 }
             }
             badge = badge.replacingOccurrences(of: "_", with: " ").capitalized
-            if badge.isEmpty { badge = "Update" }
+            if badge.isEmpty { badge = L("Update", zh: "更新") }
             let msg = sanitize(rawMessage)
             return FriendlyTimelineEvent(ts: event.ts, badge: badge, tint: ConsolePalette.cyanGlow, message: msg.isEmpty ? badge : msg, isInternal: false)
         }

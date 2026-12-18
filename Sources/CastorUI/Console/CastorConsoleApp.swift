@@ -6,7 +6,14 @@ import SwiftUI
 public enum CastorConsoleApp {
     private static var appDelegate: CastorConsoleAppDelegate?
 
-    public static func run(initialTab: ConsoleStore.ConsoleTab = .tasks, openNewTask: Bool = false) {
+    public static func run(
+        initialTab: ConsoleStore.ConsoleTab = .tasks,
+        openNewTask: Bool = false,
+        language: AppLanguage? = nil
+    ) {
+        if let language {
+            CastorLocalization.setTransientLanguage(language)
+        }
         let app = NSApplication.shared
         app.applicationIconImage = CastorIconLoader.loadNSImage()
 
@@ -20,8 +27,11 @@ public enum CastorConsoleApp {
     public static func renderConsoleSnapshot(
         to outputURL: URL,
         tab: ConsoleStore.ConsoleTab = .tasks,
-        showNewTask: Bool = false
+        showNewTask: Bool = false,
+        language: AppLanguage? = nil
     ) throws {
+        CastorLocalization.setTransientLanguage(language)
+        defer { CastorLocalization.setTransientLanguage(nil) }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
@@ -97,6 +107,17 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     private var statusItem: NSStatusItem?
     private var statusSummaryItem: NSMenuItem?
     private var toggleWindowItem: NSMenuItem?
+    private var newTaskMenuItem: NSMenuItem?
+    private var openGeminiMenuItem: NSMenuItem?
+    private var restartDaemonMenuItem: NSMenuItem?
+    private var tccSetupMenuItem: NSMenuItem?
+    private var checkForUpdatesMenuItem: NSMenuItem?
+    private var languageMenuItem: NSMenuItem?
+    private var languageAutoItem: NSMenuItem?
+    private var languageEnItem: NSMenuItem?
+    private var languageZhItem: NSMenuItem?
+    private var quitStatusMenuItem: NSMenuItem?
+    private var languageObserver: NSObjectProtocol?
 
     private var activeTaskCount: Int = 0
     private var daemonOnline: Bool = false
@@ -113,6 +134,18 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         installMainMenu()
         installStatusItem()
 
+        if languageObserver == nil {
+            languageObserver = NotificationCenter.default.addObserver(
+                forName: CastorLocalization.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshLocalizedMenus()
+                }
+            }
+        }
+
         store.onStatusSummaryChanged = { [weak self] activeCount, daemonOnline, tccTrusted in
             self?.updateStatusItem(activeCount: activeCount, daemonOnline: daemonOnline, tccTrusted: tccTrusted)
         }
@@ -121,6 +154,9 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         }
         store.onHideToMenuBarRequested = { [weak self] in
             self?.hideConsoleToMenuBar()
+        }
+        store.updater.onStateChanged = { [weak self] state in
+            self?.updateCheckForUpdatesMenuItem(state: state)
         }
 
         store.start()
@@ -145,6 +181,10 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let obs = languageObserver {
+            NotificationCenter.default.removeObserver(obs)
+            languageObserver = nil
+        }
         floatingDragController?.stop()
         store.onboardingViewModel.stopPolling()
         store.stop()
@@ -328,56 +368,134 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         if let button = item.button {
             button.image = CastorIconLoader.makeMenuBarTemplateImage(pointSize: 18)
             button.imagePosition = .imageLeading
-            button.toolTip = "Castor — Background Tasks for Gemini"
+            button.toolTip = L("Castor — Background Tasks for Gemini", zh: "Castor — Gemini 后台任务调度中心")
         }
 
         let menu = NSMenu()
         menu.delegate = self
 
-        let summaryItem = NSMenuItem(title: "Service: checking…", action: nil, keyEquivalent: "")
+        let summaryItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         summaryItem.isEnabled = false
         menu.addItem(summaryItem)
         self.statusSummaryItem = summaryItem
 
         menu.addItem(NSMenuItem.separator())
 
-        let toggleItem = NSMenuItem(title: "Show Castor", action: #selector(menuToggleConsole(_:)), keyEquivalent: "")
+        let toggleItem = NSMenuItem(title: L("Show Castor", zh: "打开 Castor 控制台"), action: #selector(menuToggleConsole(_:)), keyEquivalent: "")
         toggleItem.target = self
         menu.addItem(toggleItem)
         self.toggleWindowItem = toggleItem
 
-        let newTaskItem = NSMenuItem(title: "New Task…", action: #selector(menuNewTask(_:)), keyEquivalent: "n")
+        let newTaskItem = NSMenuItem(title: L("New Task…", zh: "新建任务…"), action: #selector(menuNewTask(_:)), keyEquivalent: "n")
         newTaskItem.target = self
         menu.addItem(newTaskItem)
+        self.newTaskMenuItem = newTaskItem
 
         menu.addItem(NSMenuItem.separator())
 
-        let geminiItem = NSMenuItem(title: "Open Gemini", action: #selector(menuOpenGemini(_:)), keyEquivalent: "")
+        let geminiItem = NSMenuItem(title: L("Open Gemini", zh: "打开 Gemini"), action: #selector(menuOpenGemini(_:)), keyEquivalent: "")
         geminiItem.target = self
         menu.addItem(geminiItem)
+        self.openGeminiMenuItem = geminiItem
 
-        let restartDaemonItem = NSMenuItem(title: "Restart Service", action: #selector(menuRestartDaemon(_:)), keyEquivalent: "")
+        let restartDaemonItem = NSMenuItem(title: L("Restart Service", zh: "重启后台服务"), action: #selector(menuRestartDaemon(_:)), keyEquivalent: "")
         restartDaemonItem.target = self
         menu.addItem(restartDaemonItem)
+        self.restartDaemonMenuItem = restartDaemonItem
 
-        let tccItem = NSMenuItem(title: "Accessibility Setup…", action: #selector(menuOpenOnboarding(_:)), keyEquivalent: "")
+        let tccItem = NSMenuItem(title: L("Accessibility Setup…", zh: "辅助功能权限向导…"), action: #selector(menuOpenOnboarding(_:)), keyEquivalent: "")
         tccItem.target = self
         menu.addItem(tccItem)
+        self.tccSetupMenuItem = tccItem
+
+        let updateItem = NSMenuItem(title: L("Check for Updates…", zh: "检查更新…"), action: #selector(menuCheckForUpdates(_:)), keyEquivalent: "")
+        updateItem.target = self
+        menu.addItem(updateItem)
+        self.checkForUpdatesMenuItem = updateItem
+
+        let langItem = NSMenuItem(title: L("Language / 语言", zh: "语言 / Language"), action: nil, keyEquivalent: "")
+        let langSubmenu = NSMenu()
+
+        let autoItem = NSMenuItem(title: L("System Default", zh: "跟随系统"), action: #selector(menuSelectLanguageAuto(_:)), keyEquivalent: "")
+        autoItem.target = self
+        langSubmenu.addItem(autoItem)
+        self.languageAutoItem = autoItem
+
+        let enItem = NSMenuItem(title: "English", action: #selector(menuSelectLanguageEnglish(_:)), keyEquivalent: "")
+        enItem.target = self
+        langSubmenu.addItem(enItem)
+        self.languageEnItem = enItem
+
+        let zhItem = NSMenuItem(title: "简体中文", action: #selector(menuSelectLanguageChinese(_:)), keyEquivalent: "")
+        zhItem.target = self
+        langSubmenu.addItem(zhItem)
+        self.languageZhItem = zhItem
+
+        langItem.submenu = langSubmenu
+        menu.addItem(langItem)
+        self.languageMenuItem = langItem
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: "Quit Castor", action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: L("Quit Castor", zh: "退出 Castor"), action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
+        self.quitStatusMenuItem = quitItem
 
         item.menu = menu
         self.statusItem = item
+        refreshLocalizedMenus()
         updateStatusItem(activeCount: 0, daemonOnline: false, tccTrusted: AXIsProcessTrusted())
+    }
+
+    private func refreshLocalizedMenus() {
+        installMainMenu()
+        statusItem?.button?.toolTip = L("Castor — Background Tasks for Gemini", zh: "Castor — Gemini 后台任务调度中心")
+        let isVisible = consoleWindow?.isVisible == true
+        toggleWindowItem?.title = isVisible
+            ? L("Hide to Menu Bar", zh: "收起至状态栏")
+            : L("Show Castor", zh: "打开 Castor 控制台")
+        newTaskMenuItem?.title = L("New Task…", zh: "新建任务…")
+        openGeminiMenuItem?.title = L("Open Gemini", zh: "打开 Gemini")
+        restartDaemonMenuItem?.title = L("Restart Service", zh: "重启后台服务")
+        tccSetupMenuItem?.title = L("Accessibility Setup…", zh: "辅助功能权限向导…")
+        languageMenuItem?.title = L("Language / 语言", zh: "语言 / Language")
+        languageAutoItem?.title = L("System Default", zh: "跟随系统")
+        quitStatusMenuItem?.title = L("Quit Castor", zh: "退出 Castor")
+
+        let pref = CastorLocalization.preference
+        languageAutoItem?.state = pref == .system ? .on : .off
+        languageEnItem?.state = pref == .en ? .on : .off
+        languageZhItem?.state = pref == .zhHans ? .on : .off
+
+        updateCheckForUpdatesMenuItem(state: store.updater.state)
+        updateStatusItem(activeCount: activeTaskCount, daemonOnline: daemonOnline, tccTrusted: tccTrusted)
+    }
+
+    private func updateCheckForUpdatesMenuItem(state: UpdateState) {
+        switch state {
+        case .checking:
+            checkForUpdatesMenuItem?.title = L("Checking for Updates…", zh: "正在检查更新…")
+        case .available(let rel):
+            checkForUpdatesMenuItem?.title = L("Update Available: v\(rel.version)…", zh: "发现新版本 v\(rel.version)…")
+        case .downloading(let rel, _, _):
+            checkForUpdatesMenuItem?.title = L("Updating to v\(rel.version)…", zh: "正在更新至 v\(rel.version)…")
+        case .readyToRestart(let rel):
+            checkForUpdatesMenuItem?.title = L("Restart to Update (v\(rel.version))", zh: "重启以完成更新 (v\(rel.version))")
+        case .idle, .upToDate, .error:
+            checkForUpdatesMenuItem?.title = L("Check for Updates…", zh: "检查更新…")
+        }
     }
 
     func menuWillOpen(_ menu: NSMenu) {
         let isVisible = consoleWindow?.isVisible == true
-        toggleWindowItem?.title = isVisible ? "Hide to Menu Bar" : "Show Castor"
+        toggleWindowItem?.title = isVisible
+            ? L("Hide to Menu Bar", zh: "收起至状态栏")
+            : L("Show Castor", zh: "打开 Castor 控制台")
+        let pref = CastorLocalization.preference
+        languageAutoItem?.state = pref == .system ? .on : .off
+        languageEnItem?.state = pref == .en ? .on : .off
+        languageZhItem?.state = pref == .zhHans ? .on : .off
     }
 
     private func updateStatusItem(activeCount: Int, daemonOnline: Bool, tccTrusted: Bool) {
@@ -389,9 +507,12 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             button.title = activeCount > 0 ? " \(activeCount)" : ""
         }
 
-        let daemonText = daemonOnline ? "Running" : "Stopped"
-        let tccText = tccTrusted ? "Ready" : "Permission Needed"
-        statusSummaryItem?.title = "Service: \(daemonText) · \(tccText) · \(activeCount) Active"
+        let daemonText = daemonOnline ? L("Running", zh: "运行中") : L("Stopped", zh: "已停止")
+        let tccText = tccTrusted ? L("Ready", zh: "已就绪") : L("Permission Needed", zh: "待授权")
+        statusSummaryItem?.title = L(
+            "Service: \(daemonText) · \(tccText) · \(activeCount) Active",
+            zh: "后台服务: \(daemonText) · \(tccText) · \(activeCount) 个任务运行中"
+        )
     }
 
     // MARK: - Native Menu Bar (Enables ⌘C/⌘V/⌘A/⌘Z/⌘N/⌘W/⌘M in Text Fields)
@@ -402,39 +523,39 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Open Castor", action: #selector(menuOpenConsole(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: L("Open Castor", zh: "打开 Castor"), action: #selector(menuOpenConsole(_:)), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
-        let quitItem = NSMenuItem(title: "Quit Castor", action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: L("Quit Castor", zh: "退出 Castor"), action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
         quitItem.target = self
         appMenu.addItem(quitItem)
         appMenuItem.submenu = appMenu
 
         let fileMenuItem = NSMenuItem()
         mainMenu.addItem(fileMenuItem)
-        let fileMenu = NSMenu(title: "File")
-        let newTaskItem = NSMenuItem(title: "New Task…", action: #selector(menuNewTask(_:)), keyEquivalent: "n")
+        let fileMenu = NSMenu(title: L("File", zh: "文件"))
+        let newTaskItem = NSMenuItem(title: L("New Task…", zh: "新建任务…"), action: #selector(menuNewTask(_:)), keyEquivalent: "n")
         newTaskItem.target = self
         fileMenu.addItem(newTaskItem)
-        let closeItem = NSMenuItem(title: "Hide to Menu Bar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let closeItem = NSMenuItem(title: L("Hide to Menu Bar", zh: "收起至状态栏"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileMenu.addItem(closeItem)
         fileMenuItem.submenu = fileMenu
 
         let editMenuItem = NSMenuItem()
         mainMenu.addItem(editMenuItem)
-        let editMenu = NSMenu(title: "Edit")
-        editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L("Edit", zh: "编辑"))
+        editMenu.addItem(withTitle: L("Undo", zh: "撤销"), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L("Redo", zh: "重做"), action: Selector(("redo:")), keyEquivalent: "Z")
         editMenu.addItem(NSMenuItem.separator())
-        editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L("Cut", zh: "剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L("Copy", zh: "复制"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L("Paste", zh: "粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L("Select All", zh: "全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
 
         let windowMenuItem = NSMenuItem()
         mainMenu.addItem(windowMenuItem)
-        let windowMenu = NSMenu(title: "Window")
-        let hideMenuItem = NSMenuItem(title: "Hide to Menu Bar", action: #selector(menuHideToMenuBar(_:)), keyEquivalent: "m")
+        let windowMenu = NSMenu(title: L("Window", zh: "窗口"))
+        let hideMenuItem = NSMenuItem(title: L("Hide to Menu Bar", zh: "收起至状态栏"), action: #selector(menuHideToMenuBar(_:)), keyEquivalent: "m")
         hideMenuItem.target = self
         windowMenu.addItem(hideMenuItem)
         windowMenuItem.submenu = windowMenu
@@ -482,6 +603,31 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
 
     @objc private func menuOpenOnboarding(_ sender: Any?) {
         showOnboardingWindow(autoOpenSettings: true)
+    }
+
+    @objc private func menuCheckForUpdates(_ sender: Any?) {
+        if case .readyToRestart = store.updater.state {
+            store.updater.restartIntoUpdatedApp()
+            return
+        }
+        if AXIsProcessTrusted() {
+            showConsoleWindow(tab: .integrations)
+        } else {
+            showOnboardingWindow(autoOpenSettings: true)
+        }
+        store.updater.checkForUpdates(manual: true)
+    }
+
+    @objc private func menuSelectLanguageAuto(_ sender: Any?) {
+        store.setLanguagePreference(.system)
+    }
+
+    @objc private func menuSelectLanguageEnglish(_ sender: Any?) {
+        store.setLanguagePreference(.en)
+    }
+
+    @objc private func menuSelectLanguageChinese(_ sender: Any?) {
+        store.setLanguagePreference(.zhHans)
     }
 
     @objc private func menuQuitUI(_ sender: Any?) {

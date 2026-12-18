@@ -30,9 +30,9 @@ public final class ConsoleStore: ObservableObject {
 
         public var title: String {
             switch self {
-            case .tasks: return "Tasks"
-            case .pool: return "Sessions"
-            case .integrations: return "Integrations"
+            case .tasks: return L("Tasks", zh: "任务")
+            case .pool: return L("Sessions", zh: "会话")
+            case .integrations: return L("Integrations", zh: "系统集成")
             }
         }
 
@@ -53,10 +53,10 @@ public final class ConsoleStore: ObservableObject {
 
         public var label: String {
             switch self {
-            case .all: return "All"
-            case .active: return "Active"
-            case .done: return "Done"
-            case .issues: return "Issues"
+            case .all: return L("All", zh: "全部")
+            case .active: return L("Active", zh: "进行中")
+            case .done: return L("Done", zh: "已完成")
+            case .issues: return L("Issues", zh: "异常")
             }
         }
     }
@@ -87,6 +87,8 @@ public final class ConsoleStore: ObservableObject {
     @Published public var copiedTextFeedback: String?
     @Published public var toastMessage: String?
     @Published public var toastIsError: Bool = false
+    @Published public var languagePreference: AppLanguagePreference = CastorLocalization.preference
+    @Published public var appLanguage: AppLanguage = CastorLocalization.language
 
     // Live daemon / tasks / pool state
     @Published public var daemonConnected: Bool = false
@@ -108,6 +110,7 @@ public final class ConsoleStore: ObservableObject {
 
     public let newTaskDraft = NewTaskDraft()
     public let onboardingViewModel: OnboardingViewModel
+    public let updater: CastorUpdater
     public let isSnapshot: Bool
 
     public var onStatusSummaryChanged: ((_ activeCount: Int, _ daemonOnline: Bool, _ tccTrusted: Bool) -> Void)?
@@ -119,6 +122,7 @@ public final class ConsoleStore: ObservableObject {
     private var mountResolveTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var copyClearTask: Task<Void, Never>?
+    private var languageObserver: NSObjectProtocol?
     private var isStarted = false
 
     public init(
@@ -130,6 +134,7 @@ public final class ConsoleStore: ObservableObject {
         self.showNewTaskSheet = openNewTask
         self.isSnapshot = isSnapshot
         self.onboardingViewModel = OnboardingViewModel(initialStep: 1, isSnapshot: isSnapshot)
+        self.updater = CastorUpdater(isSnapshot: isSnapshot)
 
         let folders = onboardingViewModel.connectedFolders
         if let firstFolder = folders.first {
@@ -193,17 +198,18 @@ public final class ConsoleStore: ObservableObject {
     }
 
     public var profileDisplayName: String {
+        let _ = appLanguage
         let alias = daemonHealth?.activeUserAlias ?? onboardingViewModel.activeUserAlias
         guard let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty else {
-            return "Not signed in"
+            return L("Not signed in", zh: "未登录")
         }
         if alias.lowercased().hasPrefix("user") {
             let suffix = String(alias.dropFirst(4))
             if !suffix.isEmpty, Int(suffix) != nil {
-                return "Account \(suffix)"
+                return L("Account \(suffix)", zh: "账号 \(suffix)")
             }
         }
-        return alias.contains("@") ? alias : "Signed in"
+        return alias.contains("@") ? alias : L("Signed in", zh: "已登录")
     }
 
     // MARK: - Lifecycle & Live Event Stream
@@ -228,6 +234,20 @@ public final class ConsoleStore: ObservableObject {
             }
         }
 
+        if languageObserver == nil {
+            languageObserver = NotificationCenter.default.addObserver(
+                forName: CastorLocalization.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncLanguage()
+                }
+            }
+        }
+
+        updater.start()
+
         Task { @MainActor [weak self] in
             await self?.refreshAll(quiet: false)
             self?.refreshAvailableModels(forceRefresh: false)
@@ -236,12 +256,28 @@ public final class ConsoleStore: ObservableObject {
 
     public func stop() {
         isStarted = false
+        updater.stop()
+        if let obs = languageObserver {
+            NotificationCenter.default.removeObserver(obs)
+            languageObserver = nil
+        }
         refreshTimer?.invalidate()
         refreshTimer = nil
         subscribeTask?.cancel()
         subscribeTask = nil
         mountResolveTask?.cancel()
         mountResolveTask = nil
+    }
+
+    public func syncLanguage() {
+        languagePreference = CastorLocalization.preference
+        appLanguage = CastorLocalization.language
+        onboardingViewModel.syncLanguage()
+    }
+
+    public func setLanguagePreference(_ newPreference: AppLanguagePreference) {
+        CastorLocalization.setPreference(newPreference)
+        syncLanguage()
     }
 
     private nonisolated static func runSubscriptionLoop(store: ConsoleStore?) async {
@@ -484,7 +520,7 @@ public final class ConsoleStore: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        panel.prompt = "Select Workspace"
+        panel.prompt = L("Select Workspace", zh: "选择工作目录")
         let trimmed = newTaskDraft.dir.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             let expanded = CastorPaths.canonicalPath(trimmed)
@@ -533,11 +569,11 @@ public final class ConsoleStore: ObservableObject {
         let dir = newTaskDraft.dir.trimmingCharacters(in: .whitespacesAndNewlines)
         let brief = newTaskDraft.briefText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dir.isEmpty else {
-            newTaskDraft.submitError = "Please choose a project directory."
+            newTaskDraft.submitError = L("Please choose a project directory.", zh: "请先选择项目文件夹。")
             return
         }
         guard !brief.isEmpty else {
-            newTaskDraft.submitError = "Please enter task instructions."
+            newTaskDraft.submitError = L("Please enter task instructions.", zh: "请输入任务说明。")
             return
         }
 
@@ -577,7 +613,7 @@ public final class ConsoleStore: ObservableObject {
                 self.selectedTab = .tasks
                 self.taskFilter = .all
                 self.selectedTaskId = result.task.taskId
-                self.showToast("Task started")
+                self.showToast(L("Task started", zh: "任务已提交后台执行"))
                 await self.refreshAll(quiet: true)
             } catch {
                 guard let self else { return }
@@ -609,7 +645,7 @@ public final class ConsoleStore: ObservableObject {
                     guard let self else { return }
                     self.composerText = ""
                     self.isSendingComposer = false
-                    self.showToast("Guidance sent")
+                    self.showToast(L("Guidance sent", zh: "纠偏指令已发送"))
                     await self.refreshAll(quiet: true)
                 } else if let convId = task.convId, !task.ephemeral {
                     let result: TaskSubmitResult = try await Task.detached(priority: .userInitiated) {
@@ -624,7 +660,7 @@ public final class ConsoleStore: ObservableObject {
                     self.composerText = ""
                     self.isSendingComposer = false
                     self.selectedTaskId = result.task.taskId
-                    self.showToast("Follow-up sent")
+                    self.showToast(L("Follow-up sent", zh: "追问已发送"))
                     await self.refreshAll(quiet: true)
                 } else {
                     self?.isSendingComposer = false
@@ -652,7 +688,7 @@ public final class ConsoleStore: ObservableObject {
                     )
                 }.value
                 guard let self else { return }
-                self.showToast("Task cancelled")
+                self.showToast(L("Task cancelled", zh: "任务已取消"))
                 await self.refreshAll(quiet: true)
             } catch {
                 self?.showToast(Self.describeError(error), isError: true)
@@ -666,7 +702,7 @@ public final class ConsoleStore: ObservableObject {
         guard !isSnapshot, !isPreparingSlot else { return }
         let dir = prepareDir.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dir.isEmpty else {
-            showToast("Select a connected directory first.", isError: true)
+            showToast(L("Select a connected directory first.", zh: "请先选择一个已授权目录。"), isError: true)
             return
         }
         let count = max(1, min(3, prepareCount))
@@ -685,7 +721,11 @@ public final class ConsoleStore: ObservableObject {
                 }.value
                 guard let self else { return }
                 self.isPreparingSlot = false
-                self.showToast("Created \(res.createdConvIds.count) session(s) for \(ConsolePathFormatter.shortName(res.mountDir))")
+                let dirName = ConsolePathFormatter.shortName(res.mountDir)
+                self.showToast(L(
+                    "Created \(res.createdConvIds.count) session(s) for \(dirName)",
+                    zh: "已为 \(dirName) 预热 \(res.createdConvIds.count) 个会话"
+                ))
                 await self.refreshAll(quiet: true)
             } catch {
                 guard let self else { return }
@@ -715,9 +755,12 @@ public final class ConsoleStore: ObservableObject {
                 self.isPruning = false
                 self.prunePreview = res
                 if res.candidateConvIds.isEmpty {
-                    self.showToast("Everything is tidy — no idle sessions to clean up.")
+                    self.showToast(L("Everything is tidy — no idle sessions to clean up.", zh: "当前很整洁，暂无需要清理的闲置会话。"))
                 } else {
-                    self.showToast("Found \(res.candidateConvIds.count) idle session(s) ready to remove.")
+                    self.showToast(L(
+                        "Found \(res.candidateConvIds.count) idle session(s) ready to remove.",
+                        zh: "检测到 \(res.candidateConvIds.count) 个可清理的闲置会话。"
+                    ))
                 }
             } catch {
                 guard let self else { return }
@@ -746,7 +789,12 @@ public final class ConsoleStore: ObservableObject {
                 guard let self else { return }
                 self.isPruning = false
                 self.prunePreview = nil
-                self.showToast("Removed \(res.deletedConvIds.count) session(s)\(res.pendingConvIds.isEmpty ? "" : " (\(res.pendingConvIds.count) pending)")")
+                let deletedCount = res.deletedConvIds.count
+                let pendingCount = res.pendingConvIds.count
+                self.showToast(L(
+                    "Removed \(deletedCount) session(s)\(pendingCount == 0 ? "" : " (\(pendingCount) pending)")",
+                    zh: "已清理 \(deletedCount) 个会话\(pendingCount == 0 ? "" : "（\(pendingCount) 个待确认）")"
+                ))
                 await self.refreshAll(quiet: true)
             } catch {
                 guard let self else { return }
@@ -771,7 +819,7 @@ public final class ConsoleStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 guard let self else { return }
                 self.isManagingDaemon = false
-                self.showToast("Background service is running")
+                self.showToast(L("Background service is running", zh: "后台服务已启动运行"))
                 _ = msg
                 await self.refreshAll(quiet: true)
             } catch {
@@ -793,7 +841,7 @@ public final class ConsoleStore: ObservableObject {
                 }.value
                 guard let self else { return }
                 self.isManagingDaemon = false
-                self.showToast("Background service stopped")
+                self.showToast(L("Background service stopped", zh: "后台服务已停止"))
                 await self.refreshAll(quiet: true)
             } catch {
                 guard let self else { return }
@@ -822,7 +870,10 @@ public final class ConsoleStore: ObservableObject {
         if FileManager.default.fileExists(atPath: url.path) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } else {
-            showToast("File not found on disk: \(ConsolePathFormatter.tilde(path))", isError: true)
+            showToast(L(
+                "File not found on disk: \(ConsolePathFormatter.tilde(path))",
+                zh: "未在磁盘上找到文件：\(ConsolePathFormatter.tilde(path))"
+            ), isError: true)
         }
     }
 
@@ -849,6 +900,7 @@ public final class ConsoleStore: ObservableObject {
 
     public static func makeSnapshotStore(tab: ConsoleTab, showNewTask: Bool = false) -> ConsoleStore {
         let store = ConsoleStore(initialTab: tab, openNewTask: showNewTask, isSnapshot: true)
+        let isZH = CastorLocalization.language == .zhHans
         let now = Date()
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let codeCastor = "\(home)/code/castor"
@@ -857,7 +909,7 @@ public final class ConsoleStore: ObservableObject {
         store.daemonConnected = true
         store.localTCCTrusted = true
         store.daemonHealth = DaemonHealthResult(
-            daemonVersion: "0.1.0",
+            daemonVersion: CastorVersion.current,
             pid: 54985,
             uptimeSec: 3820,
             tccTrusted: true,
@@ -878,13 +930,17 @@ public final class ConsoleStore: ObservableObject {
             projectDir: codeCastor,
             mountDir: "\(home)/code",
             convId: "c_01JCASTORRUN",
-            convTitle: "Add caching to API client",
+            convTitle: isZH ? "为 API 客户端补充请求缓存" : "Add caching to API client",
             model: "gemini-4-pro",
             phase: .running,
-            briefText: "Review HTTP retry paths and cache read-only responses for 60 seconds.",
+            briefText: isZH
+                ? "排查 HTTP 重试链路，并为只读响应增加 60 秒内存缓存。"
+                : "Review HTTP retry paths and cache read-only responses for 60 seconds.",
             resultPath: "\(home)/Library/Application Support/castor/results/tsk_8f2a9c01.md",
             mailboxDir: "/tmp/mailbox/tsk_8f2a9c01",
-            summary: "Added in-memory cache for GET requests; running test suite now.",
+            summary: isZH
+                ? "已为 GET 请求补充内存缓存，正在运行测试套件。"
+                : "Added in-memory cache for GET requests; running test suite now.",
             ephemeral: true,
             timeoutSec: 900,
             createdAt: now.addingTimeInterval(-84),
@@ -898,13 +954,17 @@ public final class ConsoleStore: ObservableObject {
             projectDir: codeGeminiDock,
             mountDir: codeGeminiDock,
             convId: "c_01JCASTOR992",
-            convTitle: "Audit app performance & startup",
+            convTitle: isZH ? "性能审计与冷启动耗时分析" : "Audit app performance & startup",
             model: "Pro",
             phase: .done,
-            briefText: "Profile cold startup latency and recommend top improvements with estimated savings.",
+            briefText: isZH
+                ? "剖析冷启动延迟瓶颈，并给出重点优化项与预期耗时收益。"
+                : "Profile cold startup latency and recommend top improvements with estimated savings.",
             resultPath: "\(home)/Library/Application Support/castor/results/tsk_4d19e3b2.md",
             mailboxDir: "/tmp/mailbox/tsk_4d19e3b2",
-            summary: "Found 3 startup bottlenecks and estimated a **420ms** reduction in launch time.",
+            summary: isZH
+                ? "共定位 **3 处**冷启动性能瓶颈，预计可将启动耗时降低 **420ms**。"
+                : "Found 3 startup bottlenecks and estimated a **420ms** reduction in launch time.",
             ephemeral: false,
             timeoutSec: 600,
             createdAt: now.addingTimeInterval(-420),
@@ -919,12 +979,16 @@ public final class ConsoleStore: ObservableObject {
             projectDir: codeCastor,
             mountDir: "\(home)/code",
             convId: "c_01JCASTORATT",
-            convTitle: "Run release build checks",
+            convTitle: isZH ? "执行发布版签名检查" : "Run release build checks",
             phase: .needsAttention,
-            briefText: "Build the signed macOS app bundle and verify code signing.",
+            briefText: isZH
+                ? "编译签名版 macOS 应用包并校验代码签名。"
+                : "Build the signed macOS app bundle and verify code signing.",
             resultPath: "\(home)/Library/Application Support/castor/results/tsk_2c07a114.md",
             mailboxDir: "/tmp/mailbox/tsk_2c07a114",
-            summary: "Waiting for tool approval in Gemini.",
+            summary: isZH
+                ? "正在等待 Gemini 中的工具权限确认。"
+                : "Waiting for tool approval in Gemini.",
             ephemeral: false,
             timeoutSec: 900,
             createdAt: now.addingTimeInterval(-190),
@@ -935,25 +999,45 @@ public final class ConsoleStore: ObservableObject {
         store.selectedTaskId = doneTask.taskId
         store.selectedTaskDetail = TaskDetailResult(
             task: doneTask,
-            resultText: """
-            ## Performance Audit
+            resultText: isZH
+                ? """
+                ## 性能审计报告
 
-            - **Defer Plugin Scan**: Move `WorkspaceScanner.load()` off the main thread during launch.
-            - **Lazy Syntax Highlighting**: Parse large code blocks incrementally after the first paint.
-            - **Asset Warmup**: Preload `AppIcon` assets once and reuse across views.
+                - **延迟加载插件扫描**：在应用启动阶段将 `WorkspaceScanner.load()` 移至后台队列。
+                - **增量语法高亮**：大段代码块在首帧渲染完成后再分片解析高亮。
+                - **图标资源预热**：将 `AppIcon` 图标资源一次加载并跨视图复用。
 
-            | Area | Current | Target |
-            | :--- | :--- | :--- |
-            | Cold Launch | `780 ms` | `360 ms` |
-            | Tab Switch | `95 ms` | `< 16 ms` |
-            | Idle Memory | `142 MB` | `88 MB` |
+                | 优化领域 | 当前耗时 | 优化目标 |
+                | :--- | :--- | :--- |
+                | 冷启动耗时 | `780 ms` | `360 ms` |
+                | 页签切换 | `95 ms` | `< 16 ms` |
+                | 闲置内存 | `142 MB` | `88 MB` |
 
-            > Tip: Applying the top two fixes reduces cold startup latency by more than half with zero API changes.
+                > 提示：优先落地前两项改造，无需改动对外接口即可将冷启动延迟缩短一半以上。
 
-            ```bash
-            swift build -c release && swift test
-            ```
-            """,
+                ```bash
+                swift build -c release && swift test
+                ```
+                """
+                : """
+                ## Performance Audit
+
+                - **Defer Plugin Scan**: Move `WorkspaceScanner.load()` off the main thread during launch.
+                - **Lazy Syntax Highlighting**: Parse large code blocks incrementally after the first paint.
+                - **Asset Warmup**: Preload `AppIcon` assets once and reuse across views.
+
+                | Area | Current | Target |
+                | :--- | :--- | :--- |
+                | Cold Launch | `780 ms` | `360 ms` |
+                | Tab Switch | `95 ms` | `< 16 ms` |
+                | Idle Memory | `142 MB` | `88 MB` |
+
+                > Tip: Applying the top two fixes reduces cold startup latency by more than half with zero API changes.
+
+                ```bash
+                swift build -c release && swift test
+                ```
+                """,
             events: [
                 TaskEventRecord(id: 1, taskId: doneTask.taskId, ts: now.addingTimeInterval(-420), eventType: "phase.queued", message: "Task queued"),
                 TaskEventRecord(id: 2, taskId: doneTask.taskId, ts: now.addingTimeInterval(-419), eventType: "phase.leasing", message: "Leasing conversation slot"),
@@ -1009,7 +1093,9 @@ public final class ConsoleStore: ObservableObject {
         store.currentGeminiModel = "Pro"
         store.newTaskDraft.dir = "~/code/castor"
         store.newTaskDraft.model = "Pro"
-        store.newTaskDraft.briefText = "Audit error handling in UnixSocketClient and add missing unit test coverage."
+        store.newTaskDraft.briefText = isZH
+            ? "检查 UnixSocketClient 的错误处理边界，并补全缺失的单元测试用例。"
+            : "Audit error handling in UnixSocketClient and add missing unit test coverage."
         store.newTaskDraft.mountResolution = MountResolveResult(
             targetDir: codeCastor,
             folderMode: "parent",
@@ -1023,6 +1109,7 @@ public final class ConsoleStore: ObservableObject {
         store.onboardingViewModel.daemonPid = 54985
         store.onboardingViewModel.activeUserAlias = "user1"
         store.onboardingViewModel.connectedFolders = ["\(home)/code", codeGeminiDock]
+        store.updater.state = .upToDate(checkedAt: now)
 
         return store
     }

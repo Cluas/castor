@@ -500,18 +500,19 @@ enum CastorCLIApp {
         if let first = args.first, first == "console" || first == "ui" {
             do {
                 let cmd = try CLIParser.parse(args)
-                if case .console(let tabRaw, let snapshotPath, let showNewTask) = cmd {
+                if case .console(let tabRaw, let snapshotPath, let showNewTask, let langRaw) = cmd {
                     let tab = tabRaw.flatMap { ConsoleStore.ConsoleTab(rawValue: $0) } ?? .tasks
+                    let transientLang = langRaw.flatMap { AppLanguagePreference.parse($0)?.resolvedLanguage }
                     if let snapshotPath {
                         let outURL = URL(fileURLWithPath: CastorPaths.canonicalPath(snapshotPath), isDirectory: false)
                         try MainActor.assumeIsolated {
-                            try CastorConsoleApp.renderConsoleSnapshot(to: outURL, tab: tab, showNewTask: showNewTask)
+                            try CastorConsoleApp.renderConsoleSnapshot(to: outURL, tab: tab, showNewTask: showNewTask, language: transientLang)
                         }
                         print(outURL.path)
                         Darwin.exit(0)
                     }
                     MainActor.assumeIsolated {
-                        CastorConsoleApp.run(initialTab: tab, openNewTask: showNewTask)
+                        CastorConsoleApp.run(initialTab: tab, openNewTask: showNewTask, language: transientLang)
                     }
                     Darwin.exit(0)
                 }
@@ -524,22 +525,23 @@ enum CastorCLIApp {
         if let first = args.first, first == "onboard" || first == "setup-gui" {
             do {
                 let cmd = try CLIParser.parse(args)
-                if case .onboard(let step, let noOpenSettings, let snapshotPath, let hud) = cmd {
+                if case .onboard(let step, let noOpenSettings, let snapshotPath, let hud, let langRaw) = cmd {
                     let zeroBasedStep = max(0, (step ?? 1) - 1)
+                    let transientLang = langRaw.flatMap { AppLanguagePreference.parse($0)?.resolvedLanguage }
                     if let snapshotPath {
                         let outURL = URL(fileURLWithPath: CastorPaths.canonicalPath(snapshotPath), isDirectory: false)
                         try MainActor.assumeIsolated {
                             if hud {
-                                try CastorOnboardingApp.renderFloatingHUDSnapshot(to: outURL)
+                                try CastorOnboardingApp.renderFloatingHUDSnapshot(to: outURL, language: transientLang)
                             } else {
-                                try CastorOnboardingApp.renderSnapshot(to: outURL, step: zeroBasedStep)
+                                try CastorOnboardingApp.renderSnapshot(to: outURL, step: zeroBasedStep, language: transientLang)
                             }
                         }
                         print(outURL.path)
                         Darwin.exit(0)
                     }
                     MainActor.assumeIsolated {
-                        CastorOnboardingApp.run(initialStep: zeroBasedStep, autoOpenSettings: !noOpenSettings)
+                        CastorOnboardingApp.run(initialStep: zeroBasedStep, autoOpenSettings: !noOpenSettings, language: transientLang)
                     }
                     Darwin.exit(0)
                 }

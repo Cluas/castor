@@ -47,7 +47,7 @@ public final class MCPServer: @unchecked Sendable {
         client: any CDPClientProtocol,
         input: FileHandle = .standardInput,
         output: FileHandle = .standardOutput,
-        serverVersion: String = "0.1.0"
+        serverVersion: String = CastorVersion.current
     ) {
         self.client = client
         self.input = input

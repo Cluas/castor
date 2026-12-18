@@ -736,9 +736,16 @@ struct CLISetupTests {
             .onboard(step: nil, noOpenSettings: false, snapshotPath: "/tmp/snap.png", hud: false))
         #expect(try CLIParser.parse(["onboard", "--hud", "--snapshot", "/tmp/hud.png"]) ==
             .onboard(step: nil, noOpenSettings: false, snapshotPath: "/tmp/hud.png", hud: true))
+        #expect(try CLIParser.parse(["onboard", "--lang", "en"]) ==
+            .onboard(step: nil, noOpenSettings: false, snapshotPath: nil, hud: false, lang: "en"))
         #expect(try CLIParser.parse(["console", "--tab", "pool", "--new-task", "--snapshot", "/tmp/pool.png"]) ==
             .console(tab: "pool", snapshotPath: "/tmp/pool.png", showNewTask: true))
+        #expect(try CLIParser.parse(["console", "--lang", "zh-CN", "--tab", "integrations"]) ==
+            .console(tab: "integrations", snapshotPath: nil, showNewTask: false, lang: "zh-CN"))
 
+        #expect(throws: CLIParseError.self) {
+            _ = try CLIParser.parse(["console", "--lang", "fr"])
+        }
         #expect(throws: CLIParseError.self) {
             _ = try CLIParser.parse(["onboard", "--step", "3"])
         }

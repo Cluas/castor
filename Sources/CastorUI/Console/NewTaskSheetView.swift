@@ -10,6 +10,7 @@ public struct NewTaskSheetView: View {
     }
 
     public var body: some View {
+        let _ = store.appLanguage
         ZStack {
             Color.black.opacity(0.56)
                 .ignoresSafeArea()
@@ -74,7 +75,7 @@ public struct NewTaskSheetView: View {
                 Image(systemName: "bolt.circle.fill")
                     .font(.system(size: 16))
                     .foregroundStyle(ConsolePalette.cyanGlow)
-                Text("New Task")
+                Text(L("New Task", zh: "新建任务"))
                     .font(.system(size: 16.5, weight: .bold))
                     .foregroundStyle(ConsolePalette.textPrimary)
             }
@@ -101,7 +102,7 @@ public struct NewTaskSheetView: View {
     private var directorySection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("Project Folder")
+                Text(L("Project Folder", zh: "项目文件夹"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textSecondary)
                 Spacer()
@@ -109,7 +110,7 @@ public struct NewTaskSheetView: View {
             }
 
             HStack(spacing: 8) {
-                TextField("/Users/you/code/project", text: $draft.dir)
+                TextField(L("/Users/you/code/project", zh: "~/code/my-project"), text: $draft.dir)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5, design: .monospaced))
                     .foregroundStyle(ConsolePalette.textPrimary)
@@ -124,7 +125,7 @@ public struct NewTaskSheetView: View {
                         store.resolveDraftMount()
                     }
 
-                ConsoleActionButton("Browse…", icon: "folder", style: .glass, compact: true) {
+                ConsoleActionButton(L("Browse…", zh: "浏览…"), icon: "folder", style: .glass, compact: true) {
                     store.chooseDirectoryWithPanel()
                 }
             }
@@ -164,16 +165,16 @@ public struct NewTaskSheetView: View {
     @ViewBuilder
     private var mountStatusBadge: some View {
         if draft.isResolvingMount {
-            Text("Checking access…")
+            Text(L("Checking access…", zh: "正在检查目录权限…"))
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(ConsolePalette.textMuted)
         } else if let res = draft.mountResolution {
             if res.folderMode == "unconnected" {
                 HStack(spacing: 6) {
-                    Text("Not connected in Gemini")
+                    Text(L("Not connected in Gemini", zh: "尚未在 Gemini 中授权"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ConsolePalette.amber)
-                    Button("Open Gemini") {
+                    Button(L("Open Gemini", zh: "打开 Gemini")) {
                         store.onboardingViewModel.openGeminiApp()
                     }
                     .font(.system(size: 10.5, weight: .semibold))
@@ -183,7 +184,7 @@ public struct NewTaskSheetView: View {
                 }
             } else {
                 let mountLabel = res.mountDir.map(ConsolePathFormatter.tilde) ?? res.folderMode
-                Text("Connected · \(mountLabel)")
+                Text(L("Connected · \(mountLabel)", zh: "已授权 · \(mountLabel)"))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(ConsolePalette.emerald)
             }
@@ -193,18 +194,21 @@ public struct NewTaskSheetView: View {
     private var briefSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("Instructions")
+                Text(L("Instructions", zh: "任务说明"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textSecondary)
                 Spacer()
-                Text("Runs in the background with Gemini")
+                Text(L("Runs in the background with Gemini", zh: "将在 Gemini 后台静默执行"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(ConsolePalette.textMuted)
             }
 
             ZStack(alignment: .topLeading) {
                 if draft.briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text("Describe what Gemini should research, edit, or verify in the selected workspace...")
+                    Text(L(
+                        "Describe what Gemini should research, edit, or verify in the selected workspace...",
+                        zh: "描述你希望 Gemini 在所选项目目录中调研、编写或验证的内容…"
+                    ))
                         .font(.system(size: 12.5))
                         .foregroundStyle(ConsolePalette.textMuted)
                         .padding(.horizontal, 12)
@@ -231,7 +235,7 @@ public struct NewTaskSheetView: View {
     private var optionsRow: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                TextField("Optional task title", text: $draft.convTitle)
+                TextField(L("Optional task title", zh: "可选任务标题"), text: $draft.convTitle)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.textPrimary)
@@ -254,7 +258,7 @@ public struct NewTaskSheetView: View {
                         Image(systemName: draft.ephemeral ? "checkmark.square.fill" : "square")
                             .font(.system(size: 14))
                             .foregroundStyle(draft.ephemeral ? ConsolePalette.cyanGlow : ConsolePalette.textMuted)
-                        Text("Auto-delete Gemini chat when done")
+                        Text(L("Auto-delete Gemini chat when done", zh: "任务完成后自动删除 Gemini 会话"))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(ConsolePalette.textSecondary)
                     }
@@ -266,7 +270,7 @@ public struct NewTaskSheetView: View {
                 Spacer()
 
                 HStack(spacing: 4) {
-                    Text("Timeout:")
+                    Text(L("Timeout:", zh: "超时："))
                         .font(.system(size: 11))
                         .foregroundStyle(ConsolePalette.textMuted)
                     ForEach([5, 15, 30], id: \.self) { mins in
@@ -274,7 +278,7 @@ public struct NewTaskSheetView: View {
                         Button {
                             draft.timeoutMinutes = mins
                         } label: {
-                            Text("\(mins)m")
+                            Text(L("\(mins)m", zh: "\(mins)分"))
                                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(active ? ConsolePalette.cyanGlow : ConsolePalette.textSecondary)
                                 .padding(.horizontal, 7)
@@ -295,13 +299,13 @@ public struct NewTaskSheetView: View {
 
     private var footerRow: some View {
         HStack {
-            Text("Synced automatically with your CLI and AI editors.")
+            Text(L("Synced automatically with your CLI and AI editors.", zh: "任务状态自动与终端 CLI 及 AI 编辑器保持同步。"))
                 .font(.system(size: 11))
                 .foregroundStyle(ConsolePalette.textMuted)
 
             Spacer()
 
-            ConsoleActionButton("Cancel", style: .glass, disabled: draft.isSubmitting) {
+            ConsoleActionButton(L("Cancel", zh: "取消"), style: .glass, disabled: draft.isSubmitting) {
                 store.showNewTaskSheet = false
             }
 
@@ -310,7 +314,7 @@ public struct NewTaskSheetView: View {
                 !draft.isSubmitting
 
             ConsoleActionButton(
-                draft.isSubmitting ? "Starting..." : "Run Task",
+                draft.isSubmitting ? L("Starting...", zh: "启动中...") : L("Run Task", zh: "开始执行"),
                 icon: draft.isSubmitting ? "clock.arrow.circlepath" : "paperplane.fill",
                 style: .primary,
                 disabled: !canSubmit
@@ -335,14 +339,14 @@ public struct NewTaskSheetView: View {
             return selected
         }
         if let cur = store.currentGeminiModel, !cur.isEmpty {
-            return "Default (\(cur))"
+            return L("Default (\(cur))", zh: "默认 (\(cur))")
         }
-        return "Default model"
+        return L("Default model", zh: "默认模型")
     }
 
     private var modelPickerMenu: some View {
         let selected = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let defaultTitle = store.currentGeminiModel.map { "Default (\($0))" } ?? "Default (Auto)"
+        let defaultTitle = store.currentGeminiModel.map { L("Default (\($0))", zh: "默认 (\($0))") } ?? L("Default (Auto)", zh: "默认（自动）")
 
         return Menu {
             Button {
@@ -360,7 +364,7 @@ public struct NewTaskSheetView: View {
             ForEach(modelOptionsForMenu, id: \.self) { model in
                 let isSelected = !selected.isEmpty && selected.caseInsensitiveCompare(model) == .orderedSame
                 let isCurrent = store.currentGeminiModel?.caseInsensitiveCompare(model) == .orderedSame
-                let title = isCurrent ? "\(model) · Current" : model
+                let title = isCurrent ? L("\(model) · Current", zh: "\(model) · 当前") : model
                 Button {
                     draft.model = model
                 } label: {
@@ -377,7 +381,7 @@ public struct NewTaskSheetView: View {
             Button {
                 store.refreshAvailableModels(forceRefresh: true)
             } label: {
-                Label("Refresh Models", systemImage: "arrow.clockwise")
+                Label(L("Refresh Models", zh: "刷新模型列表"), systemImage: "arrow.clockwise")
             }
         } label: {
             HStack(spacing: 6) {
@@ -422,6 +426,6 @@ public struct NewTaskSheetView: View {
                 )
         )
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .help("Choose which Gemini model runs this task")
+        .help(L("Choose which Gemini model runs this task", zh: "选择执行此任务的 Gemini 模型档位"))
     }
 }

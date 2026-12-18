@@ -3,7 +3,7 @@ import Foundation
 import os
 
 public final class DaemonService: @unchecked Sendable {
-    public static let version = "1.0.0"
+    public static let version = CastorVersion.current
 
     public let socketURL: URL
     public let scheduler: SlotScheduler

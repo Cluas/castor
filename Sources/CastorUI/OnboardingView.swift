@@ -1,5 +1,6 @@
 import AppKit
 import CastorMCP
+import CastorProtocol
 import SwiftUI
 
 private enum CastorPalette {
@@ -23,6 +24,7 @@ public struct OnboardingView: View {
     }
 
     public var body: some View {
+        let _ = viewModel.appLanguage
         ZStack {
             obsidianCanvas
 
@@ -90,10 +92,35 @@ public struct OnboardingView: View {
 
     private var titlebarStepper: some View {
         ZStack {
-            // Left traffic-light safe zone + right brand badge
-            HStack {
+            // Left traffic-light safe zone + right language toggle & brand badge
+            HStack(spacing: 8) {
                 Spacer().frame(width: 74)
                 Spacer()
+
+                Button {
+                    let next: AppLanguagePreference = viewModel.appLanguage == .zhHans ? .en : .zhHans
+                    viewModel.setLanguagePreference(next)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "globe")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(CastorPalette.cyanGlow.opacity(0.85))
+                        Text(viewModel.appLanguage == .zhHans ? "中文 / EN" : "EN / 中文")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.82))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(Color.white.opacity(0.05))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75))
+                    )
+                    .contentShape(Capsule())
+                }
+                .contentShape(Capsule())
+                .buttonStyle(.plain)
+                .help(L("Switch interface language", zh: "切换中英文界面"))
 
                 HStack(spacing: 7) {
                     Image(nsImage: CastorIconLoader.loadNSImage(preferredFileURL: viewModel.appBundleURL))
@@ -105,7 +132,7 @@ public struct OnboardingView: View {
                         .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                         .tracking(1.1)
                         .foregroundStyle(.white.opacity(0.86))
-                    Text("v0.1.0")
+                    Text("v\(CastorVersion.appVersion)")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(CastorPalette.cyanGlow.opacity(0.85))
                 }
@@ -120,9 +147,9 @@ public struct OnboardingView: View {
 
             // Centered connected 2-step stepper
             HStack(spacing: 8) {
-                stepperNode(index: 0, label: "Accessibility")
+                stepperNode(index: 0, label: L("Accessibility", zh: "辅助功能授权"))
                 stepperConnector(active: viewModel.currentStep >= 1 || (!viewModel.isSnapshot && viewModel.tccTrusted))
-                stepperNode(index: 1, label: "Finish Setup")
+                stepperNode(index: 1, label: L("Finish Setup", zh: "完成配置"))
             }
         }
     }
@@ -196,12 +223,15 @@ public struct OnboardingView: View {
         let isGrantedPreview = !viewModel.isSnapshot && viewModel.tccTrusted
         return VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Grant Accessibility Permission")
+                Text(L("Grant Accessibility Permission", zh: "授予辅助功能权限"))
                     .font(.system(size: 21, weight: .bold))
                     .tracking(-0.3)
                     .foregroundStyle(.white)
 
-                Text("Drag the Castor icon onto System Settings → Privacy & Security → Accessibility so Castor can run Gemini tasks in the background.")
+                Text(L(
+                    "Drag the Castor icon onto System Settings → Privacy & Security → Accessibility so Castor can run Gemini tasks in the background.",
+                    zh: "将左侧 Castor 图标拖入「系统设置 → 隐私与安全性 → 辅助功能」，即可让 Castor 在后台静默驱动 Gemini 执行任务。"
+                ))
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(2)
@@ -217,7 +247,7 @@ public struct OnboardingView: View {
                     HStack(spacing: 7) {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.system(size: 13))
-                        Text("Accessibility Granted")
+                        Text(L("Accessibility Granted", zh: "已授予辅助功能权限"))
                             .font(.system(size: 12.5, weight: .semibold))
                     }
                     .foregroundStyle(CastorPalette.emerald)
@@ -233,7 +263,7 @@ public struct OnboardingView: View {
                         Circle()
                             .fill(CastorPalette.amber)
                             .frame(width: 7, height: 7)
-                        Text("Waiting for Accessibility permission...")
+                        Text(L("Waiting for Accessibility permission...", zh: "正在等待授予辅助功能权限…"))
                             .font(.system(size: 12.5, weight: .medium))
                     }
                     .foregroundStyle(CastorPalette.amber)
@@ -248,11 +278,11 @@ public struct OnboardingView: View {
 
                 Spacer()
 
-                CastorActionButton("Reveal in Finder", icon: "folder", style: .glass) {
+                CastorActionButton(L("Reveal in Finder", zh: "在访达中显示"), icon: "folder", style: .glass) {
                     viewModel.revealAppInFinder()
                 }
 
-                CastorActionButton("Open System Settings", icon: "gearshape.fill", style: isGrantedPreview ? .glass : .primary) {
+                CastorActionButton(L("Open System Settings", zh: "打开系统设置"), icon: "gearshape.fill", style: isGrantedPreview ? .glass : .primary) {
                     viewModel.openAccessibilitySettings()
                 }
             }
@@ -271,7 +301,10 @@ public struct OnboardingView: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(CastorPalette.emerald)
 
-            Text("Permission verified — continue to finish setup and connect your AI editors.")
+            Text(L(
+                "Permission verified — continue to finish setup and connect your AI editors.",
+                zh: "权限校验通过，点击「继续」完成后台服务与 AI 编辑器接入。"
+            ))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.white.opacity(0.84))
                 .lineLimit(1)
@@ -306,8 +339,14 @@ public struct OnboardingView: View {
             iconName = "arrow.counterclockwise.circle"
             iconColor = CastorPalette.cyanGlow.opacity(0.85)
             messageText = viewModel.isAdHocSigned
-                ? "Already toggled ON after an update? Reset the cached macOS permission first."
-                : "Already toggled ON in Settings? Reset the cached macOS permission and re-add."
+                ? L(
+                    "Already toggled ON after an update? Reset the cached macOS permission first.",
+                    zh: "重编或更新后若列表中开关已打开但仍提示待授权？请先清除旧权限记录。"
+                )
+                : L(
+                    "Already toggled ON in Settings? Reset the cached macOS permission and re-add.",
+                    zh: "已在设置中打开但未生效？可先重置系统辅助功能缓存后重新拖入。"
+                )
             textColor = .white.opacity(0.68)
             fillColor = CastorPalette.cardFill
             borderColor = CastorPalette.cardBorder
@@ -329,7 +368,7 @@ public struct OnboardingView: View {
             Button {
                 viewModel.resetStaleTCCEntry()
             } label: {
-                Text(viewModel.isResettingTCC ? "Resetting..." : "Reset Entry")
+                Text(viewModel.isResettingTCC ? L("Resetting...", zh: "重置中...") : L("Reset Entry", zh: "清除旧记录"))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.92))
                     .padding(.horizontal, 10)
@@ -446,7 +485,9 @@ public struct OnboardingView: View {
                         HStack(spacing: 5) {
                             Image(systemName: previewTrusted ? "checkmark.seal.fill" : (viewModel.isDraggingApp ? "arrow.up.right" : "hand.draw.fill"))
                                 .font(.system(size: 9.5, weight: .semibold))
-                            Text(previewTrusted ? "Verified" : (viewModel.isDraggingApp ? "Drop in Settings" : "Drag onto Settings"))
+                            Text(previewTrusted
+                                 ? L("Verified", zh: "已通过验证")
+                                 : (viewModel.isDraggingApp ? L("Drop in Settings", zh: "松手放入列表") : L("Drag onto Settings", zh: "拖入右侧系统设置")))
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                         .foregroundStyle(previewTrusted ? CastorPalette.emerald : CastorPalette.cyanGlow)
@@ -524,7 +565,7 @@ public struct OnboardingView: View {
                             Circle().fill(Color(red: 1.0, green: 0.74, blue: 0.18)).frame(width: 7, height: 7)
                             Circle().fill(Color(red: 0.15, green: 0.79, blue: 0.25)).frame(width: 7, height: 7)
                             Spacer()
-                            Text("System Settings")
+                            Text(L("System Settings", zh: "系统设置"))
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.48))
                             Spacer()
@@ -539,7 +580,7 @@ public struct OnboardingView: View {
                                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                                         .fill(CastorPalette.sapphire)
                                 )
-                            Text("Privacy → Accessibility")
+                            Text(L("Privacy → Accessibility", zh: "隐私与安全性 → 辅助功能"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.92))
                             Spacer()
@@ -555,7 +596,7 @@ public struct OnboardingView: View {
                                         .font(.system(size: 9.5))
                                         .foregroundStyle(.white.opacity(0.55))
                                 )
-                            Text("Terminal")
+                            Text(L("Terminal", zh: "终端"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(.white.opacity(0.48))
                             Spacer()
@@ -580,7 +621,7 @@ public struct OnboardingView: View {
                                 Text("Castor")
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(.white.opacity(dropActive ? 0.98 : 0.72))
-                                Text(dropActive ? "Enabled" : "Drop Castor.app here")
+                                Text(dropActive ? L("Enabled", zh: "已启用") : L("Drop Castor.app here", zh: "将 Castor.app 拖到此处"))
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(dropActive ? CastorPalette.emerald : CastorPalette.cyanGlow.opacity(0.75))
                             }
@@ -638,11 +679,14 @@ public struct OnboardingView: View {
     private var installStep: some View {
         VStack(alignment: .leading, spacing: 11) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Finish Setup & Connect Editors")
+                Text(L("Finish Setup & Connect Editors", zh: "完成配置并接入编辑器"))
                     .font(.system(size: 21, weight: .bold))
                     .tracking(-0.3)
                     .foregroundStyle(.white)
-                Text("Enable the background service, command-line tool, and integrations for your AI editors.")
+                Text(L(
+                    "Enable the background service, command-line tool, and integrations for your AI editors.",
+                    zh: "启用开机后台服务、命令行工具，并一键为你的 AI 编辑器写入 MCP 配置。"
+                ))
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.68))
             }
@@ -652,13 +696,13 @@ public struct OnboardingView: View {
             // Runtime services toggles
             HStack(spacing: 12) {
                 serviceSwitchCard(
-                    title: "Start at Login",
-                    subtitle: "Runs quietly in the background",
+                    title: L("Start at Login", zh: "登录时自动启动"),
+                    subtitle: L("Runs quietly in the background", zh: "后台静默守护运行"),
                     icon: "bolt.shield.fill",
                     isOn: $viewModel.installLaunchAgent
                 )
                 serviceSwitchCard(
-                    title: "Command-Line Tool",
+                    title: L("Command-Line Tool", zh: "命令行工具"),
                     subtitle: "~/.local/bin/castor",
                     icon: "terminal.fill",
                     isOn: $viewModel.installCliSymlink
@@ -668,11 +712,11 @@ public struct OnboardingView: View {
             // Host agents 2x2 Bento grid
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("AI Editor Integrations")
+                    Text(L("AI Editor Integrations", zh: "AI 编辑器集成"))
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.74))
                     Spacer()
-                    Text("\(viewModel.selectedAgents.count) of 4 selected")
+                    Text(L("\(viewModel.selectedAgents.count) of 4 selected", zh: "已选 \(viewModel.selectedAgents.count) / 4 项"))
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(CastorPalette.cyanGlow.opacity(0.82))
                 }
@@ -739,7 +783,7 @@ public struct OnboardingView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: viewModel.copiedQuickstart ? "checkmark" : "doc.on.doc")
-                        Text(viewModel.copiedQuickstart ? "Copied" : "Copy")
+                        Text(viewModel.copiedQuickstart ? L("Copied", zh: "已复制") : L("Copy", zh: "复制"))
                     }
                     .font(.system(size: 10.5, weight: .semibold, design: .default))
                     .foregroundStyle(viewModel.copiedQuickstart ? CastorPalette.emerald : .white.opacity(0.80))
@@ -762,11 +806,16 @@ public struct OnboardingView: View {
     }
 
     private var environmentReadinessStrip: some View {
-        let geminiState = viewModel.geminiInstalled ? (viewModel.geminiRunning ? "Running" : "Ready") : "Not Found"
+        let geminiState = viewModel.geminiInstalled
+            ? (viewModel.geminiRunning ? L("Running", zh: "运行中") : L("Ready", zh: "就绪"))
+            : L("Not Found", zh: "未安装")
         let foldersCount = viewModel.connectedFolders.count
-        let foldersText = "\(foldersCount) Folder\(foldersCount == 1 ? "" : "s") Connected"
+        let foldersText = L(
+            "\(foldersCount) Folder\(foldersCount == 1 ? "" : "s") Connected",
+            zh: "已关联 \(foldersCount) 个目录"
+        )
         let foldersTooltip = viewModel.connectedFolders.isEmpty
-            ? "Connect folders in Gemini → Settings → Tasks → Connected Folders"
+            ? L("Connect folders in Gemini → Settings → Tasks → Connected Folders", zh: "请在 Gemini → 设置 → Tasks → Connected Folders 中添加目录")
             : viewModel.connectedFolders.map(tildePath).joined(separator: "\n")
 
         return HStack(spacing: 10) {
@@ -799,7 +848,7 @@ public struct OnboardingView: View {
                 Button {
                     viewModel.openGeminiApp()
                 } label: {
-                    Text("Open Gemini")
+                    Text(L("Open Gemini", zh: "打开 Gemini"))
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(CastorPalette.amber)
                         .padding(.horizontal, 9)
@@ -827,7 +876,7 @@ public struct OnboardingView: View {
                     )
             }
             .buttonStyle(CastorPressButtonStyle())
-            .help("Refresh Gemini environment status")
+            .help(L("Refresh Gemini environment status", zh: "刷新 Gemini 环境状态"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -938,7 +987,7 @@ public struct OnboardingView: View {
                         if detected {
                             HStack(spacing: 4) {
                                 Circle().fill(CastorPalette.emerald).frame(width: 5, height: 5)
-                                Text("Detected")
+                                Text(L("Detected", zh: "已检测到"))
                                     .font(.system(size: 9.5, weight: .medium))
                             }
                             .foregroundStyle(CastorPalette.emerald)
@@ -987,8 +1036,8 @@ public struct OnboardingView: View {
                     }
                     Text(
                         canContinue
-                            ? "Only Castor needs Accessibility permission — your terminals and editors stay untouched."
-                            : "Grant Accessibility permission above to continue."
+                            ? L("Only Castor needs Accessibility permission — your terminals and editors stay untouched.", zh: "全系统仅 Castor 需要此权限，你的终端与 AI 编辑器保持零授权。")
+                            : L("Grant Accessibility permission above to continue.", zh: "请先完成上方辅助功能授权，再继续下一步。")
                     )
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(canContinue ? 0.54 : 0.52))
@@ -997,25 +1046,25 @@ public struct OnboardingView: View {
                 Spacer()
 
                 if canContinue {
-                    CastorActionButton("Continue", icon: "arrow.right", style: .primary) {
+                    CastorActionButton(L("Continue", zh: "继续"), icon: "arrow.right", style: .primary) {
                         viewModel.continueFromAccessibility()
                     }
                 } else {
-                    CastorActionButton("Continue", icon: "lock.fill", style: .glass, disabled: true) {}
+                    CastorActionButton(L("Continue", zh: "继续"), icon: "lock.fill", style: .glass, disabled: true) {}
                 }
             } else {
-                CastorActionButton("Back", icon: "chevron.left", style: .glass) {
+                CastorActionButton(L("Back", zh: "上一步"), icon: "chevron.left", style: .glass) {
                     viewModel.goToStep(0)
                 }
 
                 Spacer()
 
                 if viewModel.installDone {
-                    CastorActionButton("Re-run Setup", icon: "arrow.clockwise", style: .glass, disabled: viewModel.isInstalling) {
+                    CastorActionButton(L("Re-run Setup", zh: "重新配置"), icon: "arrow.clockwise", style: .glass, disabled: viewModel.isInstalling) {
                         viewModel.installAndActivate()
                     }
 
-                    CastorActionButton("Done", icon: "checkmark", style: .emerald) {
+                    CastorActionButton(L("Done", zh: "完成并打开控制台"), icon: "checkmark", style: .emerald) {
                         if let done = viewModel.onOnboardingCompleted {
                             done()
                         } else {
@@ -1024,7 +1073,7 @@ public struct OnboardingView: View {
                     }
                 } else {
                     CastorActionButton(
-                        viewModel.isInstalling ? "Installing..." : "Install & Activate",
+                        viewModel.isInstalling ? L("Installing...", zh: "配置中...") : L("Install & Activate", zh: "安装并激活"),
                         icon: viewModel.isInstalling ? "clock.arrow.circlepath" : "bolt.fill",
                         style: .primary,
                         disabled: viewModel.isInstalling

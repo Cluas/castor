@@ -31,6 +31,8 @@ public final class OnboardingViewModel: ObservableObject {
     @Published public var isResettingTCC: Bool = false
     @Published public var tccResetMessage: String?
     @Published public var tccResetFailed: Bool = false
+    @Published public var languagePreference: AppLanguagePreference = CastorLocalization.preference
+    @Published public var appLanguage: AppLanguage = CastorLocalization.language
 
     public let appBundleURL: URL
     public let targetBinaryPath: String
@@ -45,19 +47,21 @@ public final class OnboardingViewModel: ObservableObject {
     private var tccPollTimer: Timer?
     private var appActiveObserver: NSObjectProtocol?
     private var tccDistributedObserver: NSObjectProtocol?
+    private var languageObserver: NSObjectProtocol?
 
     public var profileDisplayName: String {
+        let _ = appLanguage
         guard let alias = activeUserAlias?.trimmingCharacters(in: .whitespacesAndNewlines),
               !alias.isEmpty else {
-            return "Not signed in"
+            return L("Not signed in", zh: "未登录")
         }
         if alias.lowercased().hasPrefix("user") {
             let suffix = String(alias.dropFirst(4))
             if !suffix.isEmpty, Int(suffix) != nil {
-                return "Account \(suffix)"
+                return L("Account \(suffix)", zh: "账号 \(suffix)")
             }
         }
-        return alias.contains("@") ? alias : "Signed in"
+        return alias.contains("@") ? alias : L("Signed in", zh: "已登录")
     }
 
     public var canAdvanceFromAccessibility: Bool {
@@ -164,6 +168,18 @@ public final class OnboardingViewModel: ObservableObject {
                 }
             }
         }
+
+        if languageObserver == nil {
+            languageObserver = NotificationCenter.default.addObserver(
+                forName: CastorLocalization.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncLanguage()
+                }
+            }
+        }
     }
 
     public func stopPolling() {
@@ -177,6 +193,20 @@ public final class OnboardingViewModel: ObservableObject {
             DistributedNotificationCenter.default().removeObserver(obs)
             tccDistributedObserver = nil
         }
+        if let obs = languageObserver {
+            NotificationCenter.default.removeObserver(obs)
+            languageObserver = nil
+        }
+    }
+
+    public func syncLanguage() {
+        languagePreference = CastorLocalization.preference
+        appLanguage = CastorLocalization.language
+    }
+
+    public func setLanguagePreference(_ newPreference: AppLanguagePreference) {
+        CastorLocalization.setPreference(newPreference)
+        syncLanguage()
     }
 
     public func refreshSystemState() {
@@ -226,7 +256,7 @@ public final class OnboardingViewModel: ObservableObject {
         guard !isSnapshot, !isResettingTCC else { return }
         isResettingTCC = true
         tccResetFailed = false
-        tccResetMessage = "Resetting stale Accessibility entry..."
+        tccResetMessage = L("Resetting stale Accessibility entry...", zh: "正在重置失效的辅助功能权限记录…")
 
         let bundleID = bundleIdentifier
         Task { @MainActor [weak self] in
@@ -252,10 +282,16 @@ public final class OnboardingViewModel: ObservableObject {
             self.updateTCCStatus()
             if exitCode == 0 {
                 self.tccResetFailed = false
-                self.tccResetMessage = "Stale entry cleared — drag Castor.app onto Settings now."
+                self.tccResetMessage = L(
+                    "Stale entry cleared — drag Castor.app onto Settings now.",
+                    zh: "旧权限记录已清除，请立即将 Castor.app 拖入「系统设置」。"
+                )
             } else {
                 self.tccResetFailed = true
-                self.tccResetMessage = "In Settings, select Castor, click '−' to remove it, then drag Castor.app back in."
+                self.tccResetMessage = L(
+                    "In Settings, select Castor, click '−' to remove it, then drag Castor.app back in.",
+                    zh: "请在系统设置中选中 Castor，点击「−」移除后再重新拖入。"
+                )
             }
             self.openAccessibilitySettings()
 
@@ -325,7 +361,7 @@ public final class OnboardingViewModel: ObservableObject {
         guard !isInstalling else { return }
         isInstalling = true
         installErrorMessage = nil
-        installStatusMessage = "Starting setup..."
+        installStatusMessage = L("Starting setup...", zh: "正在准备配置…")
 
         let binaryPath = targetBinaryPath
         let doLaunchAgent = installLaunchAgent
@@ -340,19 +376,19 @@ public final class OnboardingViewModel: ObservableObject {
                 var notes: [String] = []
 
                 if doCliSymlink {
-                    self.installStatusMessage = "Installing CLI command..."
+                    self.installStatusMessage = L("Installing CLI command...", zh: "正在安装命令行工具…")
                     let cliPath = try await Task.detached(priority: .userInitiated) {
                         try Self.installCliSymlink(to: binaryPath)
                     }.value
-                    notes.append("CLI ready (\(cliPath))")
+                    notes.append(L("CLI ready (\(cliPath))", zh: "命令行已就绪 (\(cliPath))"))
                 }
 
                 for agent in agentsToSetup {
-                    self.installStatusMessage = "Connecting \(agent.rawValue)..."
+                    self.installStatusMessage = L("Connecting \(agent.rawValue)...", zh: "正在接入 \(agent.rawValue)…")
                     try await Task.detached(priority: .userInitiated) {
                         _ = try AgentSetup.run(agent: agent, binaryPath: binaryPath)
                     }.value
-                    notes.append("Connected \(agent.rawValue)")
+                    notes.append(L("Connected \(agent.rawValue)", zh: "已接入 \(agent.rawValue)"))
                 }
 
                 if agentsToSetup.isEmpty {
@@ -362,14 +398,14 @@ public final class OnboardingViewModel: ObservableObject {
                 }
 
                 if doLaunchAgent {
-                    self.installStatusMessage = "Starting background service..."
+                    self.installStatusMessage = L("Starting background service...", zh: "正在启动后台服务…")
                     try await Task.detached(priority: .userInitiated) {
                         _ = try LaunchAgentManager.install(binaryPath: binaryPath)
                     }.value
-                    notes.append("Background service started")
+                    notes.append(L("Background service started", zh: "后台服务已启动"))
                 }
 
-                self.installStatusMessage = "Verifying background service..."
+                self.installStatusMessage = L("Verifying background service...", zh: "正在验证后台服务…")
                 let health = await Self.probeDaemonHealth()
                 let localTrusted = AXIsProcessTrusted()
 
@@ -378,9 +414,9 @@ public final class OnboardingViewModel: ObservableObject {
                 self.tccTrusted = (health?.tccTrusted ?? false) || localTrusted
                 self.installDone = true
                 if health != nil {
-                    notes.append("Service ready")
+                    notes.append(L("Service ready", zh: "服务已就绪"))
                 } else if doLaunchAgent {
-                    notes.append("Service registered")
+                    notes.append(L("Service registered", zh: "服务已注册"))
                 }
                 self.installStatusMessage = notes.joined(separator: " • ")
                 self.isInstalling = false

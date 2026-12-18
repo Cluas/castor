@@ -7,7 +7,10 @@ public enum CastorOnboardingApp {
     private static var windowDelegate: OnboardingWindowDelegate?
     private static var floatingDragController: FloatingAccessibilityDragController?
 
-    public static func run(initialStep: Int = 0, autoOpenSettings: Bool = true) {
+    public static func run(initialStep: Int = 0, autoOpenSettings: Bool = true, language: AppLanguage? = nil) {
+        if let language {
+            CastorLocalization.setTransientLanguage(language)
+        }
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         app.applicationIconImage = CastorIconLoader.loadNSImage()
@@ -69,7 +72,9 @@ public enum CastorOnboardingApp {
         app.run()
     }
 
-    public static func renderSnapshot(to outputURL: URL, step: Int = 0) throws {
+    public static func renderSnapshot(to outputURL: URL, step: Int = 0, language: AppLanguage? = nil) throws {
+        CastorLocalization.setTransientLanguage(language)
+        defer { CastorLocalization.setTransientLanguage(nil) }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
@@ -79,7 +84,9 @@ public enum CastorOnboardingApp {
         try writePNG(of: view, to: outputURL)
     }
 
-    public static func renderFloatingHUDSnapshot(to outputURL: URL) throws {
+    public static func renderFloatingHUDSnapshot(to outputURL: URL, language: AppLanguage? = nil) throws {
+        CastorLocalization.setTransientLanguage(language)
+        defer { CastorLocalization.setTransientLanguage(nil) }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 

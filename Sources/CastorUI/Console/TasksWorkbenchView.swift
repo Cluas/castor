@@ -9,6 +9,7 @@ public struct TasksWorkbenchView: View {
     }
 
     public var body: some View {
+        let _ = store.appLanguage
         HStack(spacing: 0) {
             taskListPane
                 .frame(width: 312)
@@ -28,7 +29,7 @@ public struct TasksWorkbenchView: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("Tasks")
+                    Text(L("Tasks", zh: "任务"))
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(ConsolePalette.textPrimary)
 
@@ -50,7 +51,7 @@ public struct TasksWorkbenchView: View {
                     }
                     .contentShape(Circle())
                     .buttonStyle(.plain)
-                    .help("Refresh task list")
+                    .help(L("Refresh task list", zh: "刷新任务列表"))
                 }
 
                 // Filter segmented strip
@@ -91,7 +92,7 @@ public struct TasksWorkbenchView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundStyle(ConsolePalette.textMuted)
-                    TextField("Search tasks or folders", text: $store.searchQuery)
+                    TextField(L("Search tasks or folders", zh: "搜索任务或项目目录"), text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundStyle(ConsolePalette.textPrimary)
@@ -130,15 +131,18 @@ public struct TasksWorkbenchView: View {
                     Image(systemName: "tray")
                         .font(.system(size: 26))
                         .foregroundStyle(ConsolePalette.textMuted)
-                    Text(store.tasks.isEmpty ? "No tasks yet" : "No matching tasks")
+                    Text(store.tasks.isEmpty ? L("No tasks yet", zh: "暂无任务") : L("No matching tasks", zh: "无匹配任务"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ConsolePalette.textSecondary)
-                    Text("Click + New Task to run Gemini in the background for any connected folder.")
+                    Text(L(
+                        "Click + New Task to run Gemini in the background for any connected folder.",
+                        zh: "点击「新建任务」，即可在任意已授权目录中让 Gemini 后台执行。"
+                    ))
                         .font(.system(size: 11.5))
                         .foregroundStyle(ConsolePalette.textMuted)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
-                    ConsoleActionButton("New Task", icon: "plus", style: .primary, compact: true) {
+                    ConsoleActionButton(L("New Task", zh: "新建任务"), icon: "plus", style: .primary, compact: true) {
                         store.openNewTaskComposer()
                     }
                     Spacer()
@@ -206,7 +210,7 @@ public struct TasksWorkbenchView: View {
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.10)))
 
                     if task.ephemeral {
-                        Text("Auto-clean")
+                        Text(L("Auto-clean", zh: "用完删除"))
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(ConsolePalette.textMuted)
                             .padding(.horizontal, 6)
@@ -263,13 +267,13 @@ public struct TasksWorkbenchView: View {
                 Image(systemName: "sparkles.rectangle.stack")
                     .font(.system(size: 34))
                     .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.75))
-                Text("Select a task to view results")
+                Text(L("Select a task to view results", zh: "选择一个任务以查看执行结果"))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textPrimary)
-                Text("Or start a new task directly from Castor.")
+                Text(L("Or start a new task directly from Castor.", zh: "或直接从 Castor 发起一个新的后台任务。"))
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.textMuted)
-                ConsoleActionButton("New Task", icon: "plus", style: .primary) {
+                ConsoleActionButton(L("New Task", zh: "新建任务"), icon: "plus", style: .primary) {
                     store.openNewTaskComposer()
                 }
                 Spacer()
@@ -296,7 +300,7 @@ public struct TasksWorkbenchView: View {
                         ConsolePhaseBadge(phase: task.phase)
 
                         if task.ephemeral {
-                            Text("Auto-clean")
+                            Text(L("Auto-clean", zh: "用完删除"))
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.9))
                                 .padding(.horizontal, 8)
@@ -315,18 +319,18 @@ public struct TasksWorkbenchView: View {
 
                 HStack(spacing: 8) {
                     if !task.phase.isTerminal {
-                        ConsoleActionButton("Cancel", icon: "stop.fill", style: .danger, compact: true) {
+                        ConsoleActionButton(L("Cancel", zh: "取消"), icon: "stop.fill", style: .danger, compact: true) {
                             store.cancelSelectedTask()
                         }
                     } else {
-                        ConsoleActionButton("Run Again", icon: "arrow.clockwise", style: .glass, compact: true) {
+                        ConsoleActionButton(L("Run Again", zh: "重新运行"), icon: "arrow.clockwise", style: .glass, compact: true) {
                             store.prefillRunAgain(from: task)
                         }
                     }
 
                     if let text = store.selectedTaskDetail?.resultText, !text.isEmpty {
                         ConsoleActionButton(
-                            store.copiedTextFeedback == "output" ? "Copied" : "Copy",
+                            store.copiedTextFeedback == "output" ? L("Copied", zh: "已复制") : L("Copy", zh: "复制"),
                             icon: store.copiedTextFeedback == "output" ? "checkmark" : "doc.on.doc",
                             style: .glass,
                             compact: true
@@ -335,7 +339,7 @@ public struct TasksWorkbenchView: View {
                         }
                     }
 
-                    ConsoleActionButton("Open File", icon: "folder", style: .glass, compact: true) {
+                    ConsoleActionButton(L("Open File", zh: "打开文件"), icon: "folder", style: .glass, compact: true) {
                         store.revealPath(task.resultPath)
                     }
                 }
@@ -381,13 +385,13 @@ public struct TasksWorkbenchView: View {
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 .buttonStyle(.plain)
-                .help("Copy task ID (\(task.taskId))")
+                .help(L("Copy task ID (\(task.taskId))", zh: "复制任务 ID (\(task.taskId))"))
 
                 Spacer(minLength: 6)
 
                 HStack(spacing: 4) {
-                    detailTabButton(.output, title: "Result")
-                    detailTabButton(.timeline, title: "Activity (\(visibleEventsCount))")
+                    detailTabButton(.output, title: L("Result", zh: "结果"))
+                    detailTabButton(.timeline, title: L("Activity (\(visibleEventsCount))", zh: "动态 (\(visibleEventsCount))"))
                 }
                 .padding(3)
                 .background(
@@ -452,7 +456,7 @@ public struct TasksWorkbenchView: View {
                             .textSelection(.enabled)
 
                         if let rem = err.remediation, !rem.isEmpty {
-                            Text("Tip: \(rem)")
+                            Text(L("Tip: \(rem)", zh: "建议：\(rem)"))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(ConsolePalette.amber)
                                 .textSelection(.enabled)
@@ -491,7 +495,7 @@ public struct TasksWorkbenchView: View {
                     let cleanMarkdown = ConsoleDisplayFormatter.cleanMarkdownResult(resultText)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("Response")
+                            Text(L("Response", zh: "执行结果"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(ConsolePalette.textSecondary)
 
@@ -501,7 +505,7 @@ public struct TasksWorkbenchView: View {
                                 Button {
                                     store.showRawOutput = false
                                 } label: {
-                                    Text("Formatted")
+                                    Text(L("Formatted", zh: "排版"))
                                         .font(.system(size: 10, weight: !store.showRawOutput ? .semibold : .medium))
                                         .foregroundStyle(!store.showRawOutput ? .white : ConsolePalette.textSecondary)
                                         .padding(.horizontal, 8)
@@ -518,7 +522,7 @@ public struct TasksWorkbenchView: View {
                                 Button {
                                     store.showRawOutput = true
                                 } label: {
-                                    Text("Raw")
+                                    Text(L("Raw", zh: "原文"))
                                         .font(.system(size: 10, weight: store.showRawOutput ? .semibold : .medium))
                                         .foregroundStyle(store.showRawOutput ? .white : ConsolePalette.textSecondary)
                                         .padding(.horizontal, 8)
@@ -551,7 +555,7 @@ public struct TasksWorkbenchView: View {
                                 markdown: cleanMarkdown,
                                 onCopyCode: { code in
                                     store.copyText(code, label: "code")
-                                    store.showToast("Code snippet copied")
+                                    store.showToast(L("Code snippet copied", zh: "代码片段已复制"))
                                 }
                             )
                         }
@@ -567,7 +571,10 @@ public struct TasksWorkbenchView: View {
                     HStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Gemini is working (\(task.phase.displayLabel.lowercased()))… Results appear here automatically.")
+                        Text(L(
+                            "Gemini is working (\(task.phase.displayLabel.lowercased()))… Results appear here automatically.",
+                            zh: "Gemini 正在后台处理（\(task.phase.displayLabel)）…完成后结果将自动显示在此处。"
+                        ))
                             .font(.system(size: 12))
                             .foregroundStyle(ConsolePalette.textSecondary)
                     }
@@ -579,7 +586,7 @@ public struct TasksWorkbenchView: View {
                             .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
                     )
                 } else {
-                    Text("No detailed response was saved for this task.")
+                    Text(L("No detailed response was saved for this task.", zh: "该任务未保存详细输出正文。"))
                         .font(.system(size: 12))
                         .foregroundStyle(ConsolePalette.textMuted)
                         .padding(14)
@@ -592,12 +599,12 @@ public struct TasksWorkbenchView: View {
                             store.isBriefExpanded.toggle()
                         } label: {
                             HStack {
-                                Text("Prompt")
+                                Text(L("Prompt", zh: "任务说明"))
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(ConsolePalette.textSecondary)
                                 Spacer()
                                 HStack(spacing: 4) {
-                                    Text(store.isBriefExpanded ? "Collapse" : "Show full prompt")
+                                    Text(store.isBriefExpanded ? L("Collapse", zh: "收起") : L("Show full prompt", zh: "展开完整说明"))
                                     Image(systemName: store.isBriefExpanded ? "chevron.up" : "chevron.down")
                                         .font(.system(size: 9))
                                 }
@@ -610,7 +617,7 @@ public struct TasksWorkbenchView: View {
                         .contentShape(Rectangle())
                         .buttonStyle(.plain)
                     } else {
-                        Text("Prompt")
+                        Text(L("Prompt", zh: "任务说明"))
                             .font(.system(size: 11.5, weight: .semibold))
                             .foregroundStyle(ConsolePalette.textSecondary)
                     }
@@ -625,7 +632,7 @@ public struct TasksWorkbenchView: View {
                             compact: true,
                             onCopyCode: { code in
                                 store.copyText(code, label: "code")
-                                store.showToast("Code snippet copied")
+                                store.showToast(L("Code snippet copied", zh: "代码片段已复制"))
                             }
                         )
                     }
@@ -650,7 +657,7 @@ public struct TasksWorkbenchView: View {
         return ScrollView {
             if visibleEvents.isEmpty && hiddenCount == 0 {
                 VStack(spacing: 8) {
-                    Text("No activity recorded yet")
+                    Text(L("No activity recorded yet", zh: "暂无活动记录"))
                         .font(.system(size: 12.5))
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
@@ -696,8 +703,8 @@ public struct TasksWorkbenchView: View {
                                 Image(systemName: store.showTechnicalTimeline ? "chevron.up" : "chevron.down")
                                     .font(.system(size: 9.5))
                                 Text(store.showTechnicalTimeline
-                                     ? "Hide internal steps"
-                                     : "Show \(hiddenCount) internal step\(hiddenCount == 1 ? "" : "s")")
+                                     ? L("Hide internal steps", zh: "隐藏内部同步步骤")
+                                     : L("Show \(hiddenCount) internal step\(hiddenCount == 1 ? "" : "s")", zh: "展开 \(hiddenCount) 条内部同步步骤"))
                             }
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(ConsolePalette.textMuted)
@@ -724,7 +731,7 @@ public struct TasksWorkbenchView: View {
 
         if isRunning || canFollowup {
             HStack(spacing: 10) {
-                Text(isRunning ? "Guide" : "Follow-up")
+                Text(isRunning ? L("Guide", zh: "实时纠偏") : L("Follow-up", zh: "继续追问"))
                     .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(isRunning ? ConsolePalette.amber : ConsolePalette.cyanGlow)
                     .padding(.horizontal, 8)
@@ -736,8 +743,8 @@ public struct TasksWorkbenchView: View {
 
                 TextField(
                     isRunning
-                        ? "Send guidance while Gemini is working…"
-                        : "Ask a follow-up question in this chat…",
+                        ? L("Send guidance while Gemini is working…", zh: "在 Gemini 执行期间发送纠偏或补充指令…")
+                        : L("Ask a follow-up question in this chat…", zh: "在当前会话中继续追问…"),
                     text: $store.composerText
                 )
                 .textFieldStyle(.plain)
@@ -749,7 +756,7 @@ public struct TasksWorkbenchView: View {
 
                 let canSend = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isSendingComposer
                 ConsoleActionButton(
-                    store.isSendingComposer ? "Sending..." : "Send",
+                    store.isSendingComposer ? L("Sending...", zh: "发送中...") : L("Send", zh: "发送"),
                     icon: "paperplane.fill",
                     style: .primary,
                     compact: true,
@@ -767,12 +774,12 @@ public struct TasksWorkbenchView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.textMuted)
                 Text(task.ephemeral
-                     ? "Gemini chat was automatically cleaned up after finishing."
-                     : "This task has finished. Run it again to start a fresh chat.")
+                     ? L("Gemini chat was automatically cleaned up after finishing.", zh: "任务完成后已自动删除对应的 Gemini 临时会话。")
+                     : L("This task has finished. Run it again to start a fresh chat.", zh: "该任务已结束，点击「重新运行」可发起新会话。"))
                     .font(.system(size: 11.5))
                     .foregroundStyle(ConsolePalette.textMuted)
                 Spacer()
-                ConsoleActionButton("Run Again", icon: "arrow.clockwise", style: .glass, compact: true) {
+                ConsoleActionButton(L("Run Again", zh: "重新运行"), icon: "arrow.clockwise", style: .glass, compact: true) {
                     store.prefillRunAgain(from: task)
                 }
             }

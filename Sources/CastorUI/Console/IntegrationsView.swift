@@ -1,20 +1,26 @@
 import CastorMCP
+import CastorProtocol
 import SwiftUI
 
 public struct IntegrationsView: View {
     @ObservedObject public var store: ConsoleStore
     @ObservedObject public var onboarding: OnboardingViewModel
+    @ObservedObject public var updater: CastorUpdater
 
     public init(store: ConsoleStore, onboarding: OnboardingViewModel) {
         self.store = store
         self.onboarding = onboarding
+        self.updater = store.updater
     }
 
     public var body: some View {
+        let _ = store.appLanguage
+        let _ = updater.state
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 headerRow
                 runtimeAndPermissionsSection
+                appVersionAndUpdatesCard
                 connectedFoldersSection
                 hostAgentsSection
                 quickstartStrip
@@ -24,19 +30,24 @@ public struct IntegrationsView: View {
     }
 
     private var headerRow: some View {
-        HStack {
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Integrations & System")
+                Text(L("Integrations & System", zh: "系统集成与环境"))
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(ConsolePalette.textPrimary)
-                Text("Manage the background service, macOS permissions, connected Gemini folders, and AI editor integrations.")
+                Text(L(
+                    "Manage the background service, macOS permissions, connected Gemini folders, and AI editor integrations.",
+                    zh: "集中管理后台服务、macOS 辅助功能权限、Gemini 授权目录及各 AI 编辑器接入。"
+                ))
                     .font(.system(size: 12.5))
                     .foregroundStyle(ConsolePalette.textSecondary)
             }
 
             Spacer()
 
-            ConsoleActionButton("Refresh", icon: "arrow.clockwise", style: .glass, compact: true) {
+            languageSwitcherPill
+
+            ConsoleActionButton(L("Refresh", zh: "刷新"), icon: "arrow.clockwise", style: .glass, compact: true) {
                 if !store.isSnapshot {
                     Task { @MainActor in
                         await store.refreshAll(quiet: false)
@@ -44,6 +55,54 @@ public struct IntegrationsView: View {
                 }
             }
         }
+    }
+
+    private var languageSwitcherPill: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "globe")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.85))
+                .padding(.leading, 6)
+                .padding(.trailing, 2)
+
+            ForEach(AppLanguagePreference.allCases, id: \.self) { pref in
+                let active = store.languagePreference == pref
+                let label: String = {
+                    switch pref {
+                    case .system: return L("Auto", zh: "自动")
+                    case .en: return "EN"
+                    case .zhHans: return "中文"
+                    }
+                }()
+                Button {
+                    store.setLanguagePreference(pref)
+                } label: {
+                    Text(label)
+                        .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? .white : ConsolePalette.textSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(active ? ConsolePalette.cyanGlow.opacity(0.22) : Color.white.opacity(0.001))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(active ? ConsolePalette.cyanGlow.opacity(0.45) : Color.white.opacity(0.001), lineWidth: 0.75)
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.black.opacity(0.28))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+        )
+        .help(L("Switch interface language", zh: "切换界面显示语言"))
     }
 
     private var runtimeAndPermissionsSection: some View {
@@ -54,25 +113,44 @@ public struct IntegrationsView: View {
                     Image(systemName: "bolt.shield.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(ConsolePalette.cyanGlow)
-                    Text("Background Service")
+                    Text(L("Background Service", zh: "后台守护服务"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ConsolePalette.textPrimary)
                     Spacer()
-                    Text(store.daemonConnected ? "Running" : "Stopped")
+                    Text(store.daemonConnected ? L("Running", zh: "运行中") : L("Stopped", zh: "已停止"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(store.daemonConnected ? ConsolePalette.emerald : ConsolePalette.amber)
                 }
 
+                let uptimeText = ConsoleDurationFormatter.format(seconds: store.daemonHealth?.uptimeSec ?? 0)
                 Text(store.daemonConnected
-                     ? "Running quietly in the background · Uptime \(ConsoleDurationFormatter.format(seconds: store.daemonHealth?.uptimeSec ?? 0))"
-                     : "Start the background service so Console, CLI, and AI editors work seamlessly.")
+                     ? L(
+                         "Running quietly in the background · Uptime \(uptimeText)",
+                         zh: "正在后台静默运行 · 已连续运行 \(uptimeText)"
+                       )
+                     : L(
+                         "Start the background service so Console, CLI, and AI editors work seamlessly.",
+                         zh: "启动后台服务，使控制台、命令行工具与各 AI 编辑器顺畅协同工作。"
+                       ))
                     .font(.system(size: 11.5))
                     .foregroundStyle(ConsolePalette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                if store.daemonConnected,
+                   let daemonVer = store.daemonHealth?.daemonVersion,
+                   daemonVer != CastorVersion.appVersion {
+                    Text(L(
+                        "Service is running v\(daemonVer) (app is v\(CastorVersion.appVersion)) — click Restart to sync.",
+                        zh: "后台服务当前为 v\(daemonVer)（应用为 v\(CastorVersion.appVersion)），点击「重启服务」即可同步。"
+                    ))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ConsolePalette.amber)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 HStack(spacing: 8) {
                     ConsoleActionButton(
-                        store.isManagingDaemon ? "Working..." : (store.daemonConnected ? "Restart" : "Start Service"),
+                        store.isManagingDaemon ? L("Working...", zh: "处理中...") : (store.daemonConnected ? L("Restart", zh: "重启服务") : L("Start Service", zh: "启动服务")),
                         icon: "arrow.triangle.2.circlepath",
                         style: store.daemonConnected ? .glass : .primary,
                         compact: true,
@@ -82,7 +160,7 @@ public struct IntegrationsView: View {
                     }
 
                     if store.daemonConnected {
-                        ConsoleActionButton("Stop & Remove", style: .danger, compact: true, disabled: store.isManagingDaemon) {
+                        ConsoleActionButton(L("Stop & Remove", zh: "停止并移除"), style: .danger, compact: true, disabled: store.isManagingDaemon) {
                             store.uninstallDaemon()
                         }
                     }
@@ -103,33 +181,39 @@ public struct IntegrationsView: View {
                     Image(systemName: tccOk ? "checkmark.seal.fill" : "hand.raised.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(tccOk ? ConsolePalette.emerald : ConsolePalette.amber)
-                    Text("Accessibility Permission")
+                    Text(L("Accessibility Permission", zh: "辅助功能权限"))
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ConsolePalette.textPrimary)
                     Spacer()
-                    Text(tccOk ? "Granted" : "Required")
+                    Text(tccOk ? L("Granted", zh: "已授权") : L("Required", zh: "待授权"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tccOk ? ConsolePalette.emerald : ConsolePalette.amber)
                 }
 
                 Text(tccOk
-                     ? "Castor is authorized to drive Gemini in the background — your terminals and editors need no extra permissions."
-                     : "Drag Castor.app into System Settings → Privacy & Security → Accessibility.")
+                     ? L(
+                         "Castor is authorized to drive Gemini in the background — your terminals and editors need no extra permissions.",
+                         zh: "Castor 已获得后台驱动 Gemini 的权限，你的终端与 AI 编辑器无需任何额外授权。"
+                       )
+                     : L(
+                         "Drag Castor.app into System Settings → Privacy & Security → Accessibility.",
+                         zh: "请将 Castor.app 拖入「系统设置 → 隐私与安全性 → 辅助功能」列表并开启开关。"
+                       ))
                     .font(.system(size: 11.5))
                     .foregroundStyle(ConsolePalette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 8) {
-                    ConsoleActionButton("Setup Guide", icon: "macwindow", style: tccOk ? .glass : .primary, compact: true) {
+                    ConsoleActionButton(L("Setup Guide", zh: "授权引导"), icon: "macwindow", style: tccOk ? .glass : .primary, compact: true) {
                         store.onOpenOnboardingRequested?()
                     }
 
-                    ConsoleActionButton("Open Settings", icon: "gearshape", style: .glass, compact: true) {
+                    ConsoleActionButton(L("Open Settings", zh: "打开系统设置"), icon: "gearshape", style: .glass, compact: true) {
                         onboarding.openAccessibilitySettings()
                     }
 
                     if !tccOk {
-                        ConsoleActionButton(onboarding.isResettingTCC ? "Resetting..." : "Reset Permission", style: .glass, compact: true, disabled: onboarding.isResettingTCC) {
+                        ConsoleActionButton(onboarding.isResettingTCC ? L("Resetting...", zh: "重置中...") : L("Reset Permission", zh: "重置旧权限"), style: .glass, compact: true, disabled: onboarding.isResettingTCC) {
                             onboarding.resetStaleTCCEntry()
                         }
                     }
@@ -145,21 +229,178 @@ public struct IntegrationsView: View {
         }
     }
 
+    private var appVersionAndUpdatesCard: some View {
+        let statusInfo: (text: String, tint: Color) = {
+            switch updater.state {
+            case .idle:
+                return (L("Ready to check", zh: "点击右侧检查更新"), ConsolePalette.textSecondary)
+            case .checking:
+                return (L("Checking…", zh: "正在检查更新…"), ConsolePalette.cyanGlow)
+            case .upToDate:
+                return (L("Up to date", zh: "已是最新版本"), ConsolePalette.emerald)
+            case .available(let rel):
+                return (L("v\(rel.version) available", zh: "发现新版本 v\(rel.version)"), ConsolePalette.cyanGlow)
+            case .downloading(let rel, _, let stage):
+                return (L("v\(rel.version) · \(stage.localizedLabel)", zh: "v\(rel.version) · \(stage.localizedLabel)"), ConsolePalette.cyanGlow)
+            case .readyToRestart(let rel):
+                return (L("v\(rel.version) ready — restart to apply", zh: "v\(rel.version) 已就绪，重启即可生效"), ConsolePalette.emerald)
+            case .error(let msg, _):
+                return (msg, ConsolePalette.coral)
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(ConsolePalette.cyanGlow)
+                    Text(L("Version & Updates", zh: "版本与自动更新"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ConsolePalette.textPrimary)
+                    Text("v\(CastorVersion.appVersion)")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(ConsolePalette.cyanGlow)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(ConsolePalette.cyanGlow.opacity(0.12)))
+                }
+
+                Text(statusInfo.text)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(statusInfo.tint)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer()
+
+                Button {
+                    updater.setAutoCheckEnabled(!updater.autoCheckEnabled)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: updater.autoCheckEnabled ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 11))
+                            .foregroundStyle(updater.autoCheckEnabled ? ConsolePalette.emerald : ConsolePalette.textMuted)
+                        Text(L("Auto-check", zh: "自动检测"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ConsolePalette.textSecondary)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.white.opacity(0.05))
+                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .buttonStyle(.plain)
+                .help(L("Automatically check GitHub Releases on launch and every 6 hours", zh: "启动时及每 6 小时自动检测 GitHub Releases 新版本"))
+
+                updateActionButtons
+            }
+
+            if case .downloading(_, let progress, _) = updater.state {
+                HStack(spacing: 10) {
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.linear)
+                        .tint(ConsolePalette.cyanGlow)
+                    Text("\(Int((progress * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ConsolePalette.cyanGlow)
+                }
+            }
+
+            if case .available(let rel) = updater.state {
+                HStack(spacing: 10) {
+                    let noteLine = rel.notes
+                        .components(separatedBy: .newlines)
+                        .first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+                        ?? L("New GitHub release v\(rel.version) is ready to install.", zh: "GitHub 新版本 v\(rel.version) 已发布，可一键下载并安全替换。")
+                    Text(noteLine)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ConsolePalette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer()
+
+                    Button {
+                        let cmd = updater.copyBrewUpgradeCommand()
+                        store.showToast(L("Copied: \(cmd)", zh: "已复制：\(cmd)"))
+                    } label: {
+                        Text(L("Copy brew upgrade", zh: "复制 brew 升级命令"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(ConsolePalette.textSecondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.white.opacity(0.07)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(ConsolePalette.cardFill)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
+        )
+    }
+
+    @ViewBuilder
+    private var updateActionButtons: some View {
+        switch updater.state {
+        case .checking:
+            ConsoleActionButton(L("Checking...", zh: "检查中..."), icon: "clock.arrow.circlepath", style: .glass, compact: true, disabled: true) {}
+
+        case .available(let rel):
+            if updater.installability.canInstallInPlace, rel.dmgURL != nil {
+                ConsoleActionButton(L("Update Now", zh: "立即更新"), icon: "arrow.down.circle.fill", style: .primary, compact: true) {
+                    updater.downloadAndInstallUpdate()
+                }
+            } else {
+                ConsoleActionButton(L("Open Release", zh: "前往下载"), icon: "arrow.up.right.square", style: .primary, compact: true) {
+                    updater.openReleasePage(rel.htmlURL)
+                }
+            }
+
+        case .downloading:
+            ConsoleActionButton(L("Updating...", zh: "更新中..."), icon: "arrow.down.circle", style: .glass, compact: true, disabled: true) {}
+
+        case .readyToRestart:
+            ConsoleActionButton(L("Restart Now", zh: "立即重启"), icon: "arrow.clockwise.circle.fill", style: .emerald, compact: true) {
+                updater.restartIntoUpdatedApp()
+            }
+
+        case .idle, .upToDate, .error:
+            ConsoleActionButton(L("Check for Updates", zh: "检查更新"), icon: "arrow.clockwise", style: .glass, compact: true) {
+                updater.checkForUpdates(manual: true)
+            }
+        }
+    }
+
     private var connectedFoldersSection: some View {
         let folders = store.availableConnectedFolders
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Connected Gemini Folders (\(store.profileDisplayName))", systemImage: "folder.badge.gearshape")
+                Label(L("Connected Gemini Folders (\(store.profileDisplayName))", zh: "已授权的 Gemini 文件夹（\(store.profileDisplayName)）"), systemImage: "folder.badge.gearshape")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textPrimary)
                 Spacer()
-                ConsoleActionButton("Open Gemini", icon: "sparkles", style: .glass, compact: true) {
+                ConsoleActionButton(L("Open Gemini", zh: "打开 Gemini"), icon: "sparkles", style: .glass, compact: true) {
                     onboarding.openGeminiApp()
                 }
             }
 
             if folders.isEmpty {
-                Text("No connected folders found. Open Gemini → Settings → Tasks → Connected Folders to allow access to your projects.")
+                Text(L(
+                    "No connected folders found. Open Gemini → Settings → Tasks → Connected Folders to allow access to your projects.",
+                    zh: "未检测到已授权目录。请前往「Gemini → 设置 → Tasks → Connected Folders」中添加允许访问的项目目录。"
+                ))
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.amber)
                     .padding(12)
@@ -181,7 +422,7 @@ public struct IntegrationsView: View {
                                 .foregroundStyle(ConsolePalette.textPrimary)
                                 .lineLimit(1)
                             Spacer()
-                            Text("Connected")
+                            Text(L("Connected", zh: "已关联"))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(ConsolePalette.emerald)
                         }
@@ -201,18 +442,18 @@ public struct IntegrationsView: View {
     private var hostAgentsSection: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text("AI Editors & CLI")
+                Text(L("AI Editors & CLI", zh: "AI 编辑器与命令行"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textPrimary)
                 Spacer()
-                Text("\(onboarding.selectedAgents.count) of 4 selected")
+                Text(L("\(onboarding.selectedAgents.count) of 4 selected", zh: "已选 \(onboarding.selectedAgents.count) / 4 项"))
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.85))
             }
 
             HStack(spacing: 10) {
-                togglePill(title: "Start at Login", subtitle: "Background service", isOn: $onboarding.installLaunchAgent)
-                togglePill(title: "Command-Line Tool", subtitle: "~/.local/bin/castor", isOn: $onboarding.installCliSymlink)
+                togglePill(title: L("Start at Login", zh: "登录时自动启动"), subtitle: L("Background service", zh: "后台守护服务"), isOn: $onboarding.installLaunchAgent)
+                togglePill(title: L("Command-Line Tool", zh: "命令行工具"), subtitle: "~/.local/bin/castor", isOn: $onboarding.installCliSymlink)
             }
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -234,7 +475,7 @@ public struct IntegrationsView: View {
                         .foregroundStyle(onboarding.installDone ? ConsolePalette.emerald : ConsolePalette.cyanGlow)
                         .lineLimit(2)
                 } else {
-                    Text("Connects Castor cleanly without overwriting your existing editor configs.")
+                    Text(L("Connects Castor cleanly without overwriting your existing editor configs.", zh: "仅补充 Castor MCP 配置，绝不覆盖你原有的编辑器设置。"))
                         .font(.system(size: 11.5))
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
@@ -242,7 +483,7 @@ public struct IntegrationsView: View {
                 Spacer()
 
                 ConsoleActionButton(
-                    onboarding.isInstalling ? "Applying..." : "Apply Integrations",
+                    onboarding.isInstalling ? L("Applying...", zh: "应用中...") : L("Apply Integrations", zh: "应用集成配置"),
                     icon: "bolt.fill",
                     style: .primary,
                     disabled: onboarding.isInstalling
@@ -303,7 +544,7 @@ public struct IntegrationsView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(ConsolePalette.textPrimary)
                         if detected {
-                            Text("Detected")
+                            Text(L("Detected", zh: "已检测到"))
                                 .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(ConsolePalette.emerald)
                                 .padding(.horizontal, 6)
@@ -347,7 +588,7 @@ public struct IntegrationsView: View {
                 .truncationMode(.tail)
             Spacer(minLength: 6)
             ConsoleActionButton(
-                store.copiedTextFeedback == "quickstart" ? "Copied" : "Copy",
+                store.copiedTextFeedback == "quickstart" ? L("Copied", zh: "已复制") : L("Copy", zh: "复制"),
                 icon: store.copiedTextFeedback == "quickstart" ? "checkmark" : "doc.on.doc",
                 style: .glass,
                 compact: true

@@ -70,5 +70,9 @@ let package = Package(
             name: "CastorMCPTests",
             dependencies: ["CastorMCP", "CastorDaemon", "CastorStore", "CastorProtocol"]
         ),
+        .testTarget(
+            name: "CastorUITests",
+            dependencies: ["CastorUI", "CastorProtocol"]
+        ),
     ]
 )

@@ -1,14 +1,18 @@
 import AppKit
+import CastorProtocol
 import SwiftUI
 
 public struct ConsoleMainView: View {
     @ObservedObject public var store: ConsoleStore
+    @ObservedObject private var updater: CastorUpdater
 
     public init(store: ConsoleStore) {
         self.store = store
+        self.updater = store.updater
     }
 
     public var body: some View {
+        let _ = store.appLanguage
         ZStack {
             obsidianCanvas
 
@@ -98,7 +102,10 @@ public struct ConsoleMainView: View {
                         .font(.system(size: 12, weight: .bold, design: .monospaced))
                         .tracking(1.1)
                         .foregroundStyle(ConsolePalette.textPrimary)
-                    Text("v\(store.daemonHealth?.daemonVersion ?? "0.1.0") Console")
+                    Text(L(
+                        "v\(CastorVersion.appVersion) Console",
+                        zh: "v\(CastorVersion.appVersion) 控制台"
+                    ))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.82))
                 }
@@ -120,7 +127,7 @@ public struct ConsoleMainView: View {
                 }
                 .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .buttonStyle(.plain)
-                .help("Hide to Menu Bar (⌘M)")
+                .help(L("Hide to Menu Bar (⌘M)", zh: "收起至状态栏 (⌘M)"))
             }
             .padding(.horizontal, 14)
 
@@ -131,7 +138,7 @@ public struct ConsoleMainView: View {
                 HStack(spacing: 7) {
                     Image(systemName: "plus")
                         .font(.system(size: 12, weight: .bold))
-                    Text("New Task")
+                    Text(L("New Task", zh: "新建任务"))
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                     Text("⌘N")
@@ -165,6 +172,11 @@ public struct ConsoleMainView: View {
             .buttonStyle(ConsolePressButtonStyle())
             .padding(.horizontal, 12)
 
+            if updater.shouldShowSidebarPill {
+                sidebarUpdatePill
+                    .padding(.horizontal, 12)
+            }
+
             // Navigation items
             VStack(spacing: 4) {
                 sidebarNavItem(.tasks, badge: store.activeTaskCount > 0 ? "\(store.activeTaskCount)" : nil, badgeTint: ConsolePalette.cyanGlow)
@@ -178,26 +190,26 @@ public struct ConsoleMainView: View {
             // Compact System Health footer card
             VStack(alignment: .leading, spacing: 8) {
                 sidebarStatusRow(
-                    title: "Service",
-                    value: store.daemonConnected ? "Running" : "Stopped",
+                    title: L("Service", zh: "后台服务"),
+                    value: store.daemonConnected ? L("Running", zh: "运行中") : L("Stopped", zh: "已停止"),
                     ok: store.daemonConnected
                 )
                 sidebarStatusRow(
-                    title: "Accessibility",
-                    value: store.effectiveTCCTrusted ? "Granted" : "Required",
+                    title: L("Accessibility", zh: "辅助功能"),
+                    value: store.effectiveTCCTrusted ? L("Granted", zh: "已授权") : L("Required", zh: "待授权"),
                     ok: store.effectiveTCCTrusted
                 )
                 sidebarStatusRow(
                     title: "Gemini",
                     value: (store.daemonHealth?.geminiRunning ?? store.onboardingViewModel.geminiRunning)
-                        ? "Running"
-                        : ((store.daemonHealth?.geminiInstalled ?? store.onboardingViewModel.geminiInstalled) ? "Ready" : "Not Found"),
+                        ? L("Running", zh: "运行中")
+                        : ((store.daemonHealth?.geminiInstalled ?? store.onboardingViewModel.geminiInstalled) ? L("Ready", zh: "就绪") : L("Not Found", zh: "未安装")),
                     ok: store.daemonHealth?.geminiInstalled ?? store.onboardingViewModel.geminiInstalled
                 )
 
                 if !store.daemonConnected {
                     ConsoleActionButton(
-                        store.isManagingDaemon ? "Starting..." : "Start Service",
+                        store.isManagingDaemon ? L("Starting...", zh: "启动中...") : L("Start Service", zh: "启动服务"),
                         icon: "bolt.fill",
                         style: .primary,
                         compact: true,
@@ -209,7 +221,7 @@ public struct ConsoleMainView: View {
                     .padding(.top, 2)
                 } else if !store.effectiveTCCTrusted {
                     ConsoleActionButton(
-                        "Grant Accessibility",
+                        L("Grant Accessibility", zh: "授予辅助功能权限"),
                         icon: "lock.open.fill",
                         style: .glass,
                         compact: true
@@ -296,6 +308,105 @@ public struct ConsoleMainView: View {
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundStyle(ok ? ConsolePalette.textPrimary : ConsolePalette.amber)
                 .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var sidebarUpdatePill: some View {
+        switch updater.state {
+        case .available(let rel):
+            HStack(spacing: 6) {
+                Button {
+                    store.selectTab(.integrations)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(L("Update v\(rel.version)", zh: "新版本 v\(rel.version)"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(ConsolePalette.cyanGlow)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    updater.dismissBanner(for: rel.version)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(ConsolePalette.textMuted)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(ConsolePalette.cyanGlow.opacity(0.11))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cyanGlow.opacity(0.32), lineWidth: 0.75))
+            )
+
+        case .downloading(let rel, let progress, _):
+            Button {
+                store.selectTab(.integrations)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(L("Updating v\(rel.version)…", zh: "正在更新 v\(rel.version)…"))
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(Int((progress * 100).rounded()))%")
+                            .font(.system(size: 10, design: .monospaced))
+                    }
+                    .foregroundStyle(ConsolePalette.cyanGlow)
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.linear)
+                        .tint(ConsolePalette.cyanGlow)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ConsolePalette.cyanGlow.opacity(0.10))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cyanGlow.opacity(0.28), lineWidth: 0.75))
+                )
+            }
+            .buttonStyle(.plain)
+
+        case .readyToRestart(let rel):
+            Button {
+                updater.restartIntoUpdatedApp()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.clockwise.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text(L("Restart for v\(rel.version)", zh: "重启生效 v\(rel.version)"))
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer()
+                }
+                .foregroundStyle(ConsolePalette.emerald)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ConsolePalette.emerald.opacity(0.14))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.emerald.opacity(0.38), lineWidth: 0.75))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+
+        default:
+            EmptyView()
         }
     }
 
