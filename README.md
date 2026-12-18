@@ -28,7 +28,7 @@ Using `/Applications/Gemini.app` (Task mode) from terminals or AI coding editors
 
 - **Single Accessibility boundary**: Only `/Applications/Castor.app` touches macOS Accessibility. Your terminals, Antigravity, Claude Code, Codex CLI, and Cursor stay unprivileged.
 - **Zero-popup background execution**: Tasks dispatch into pre-connected Gemini folders in the background without stealing focus or interrupting your flow.
-- **Readable Console & Menu Bar app**: Review formatted Markdown reports, switch models via the live **Model Picker**, send live **Guide** or **Follow-up** messages, and collapse (`⌘M` / `⌘W`) to a monochrome Menu Bar icon showing active tasks.
+- **Bilingual Console, Menu Bar & Auto-Updater**: Full **English / 简体中文** localization (follows macOS system language with instant switching in Console, Onboarding, Menu Bar, and `--lang`), formatted Markdown reports, live **Model Picker**, mid-flight **Guide** / **Follow-up**, one-click collapse (`⌘M` / `⌘W`) to a monochrome Menu Bar icon, and built-in GitHub Releases auto-update checking with SHA-256 verified atomic swaps.
 - **Any editor via 3-Era MCP**: Connect Antigravity CLI, Claude Code, Codex CLI, and Cursor in one click — speaking `2024-11-05` MCP, `2025-11-25` MCP Tasks, and `2026-07-28` Stateless Discovery (`io.modelcontextprotocol/tasks`).
 
 It's for you if you want Gemini.app Task mode to act as a reliable background worker for yourself or your AI coding agents on macOS 15+.
@@ -117,6 +117,7 @@ Stop squinting at raw logs or copying file paths out of chat bubbles. Castor ren
 | **Live Model Picker** | Queries your running Gemini.app model tiers (`models.list` with 5-minute cache) and falls back cleanly to preset tiers (`Pro`, `Thinking`, `Fast`) |
 | **Live Guide & Follow-up** | Steer a running task mid-flight (**Guide**) or continue in the same Gemini chat within its 15-minute reservation window (**Follow-up**) |
 | **Session pool & Auto-GC** | Reuses mounted chats up to 15 turns, automatically prunes excess idle sessions beyond 2 per folder, or deletes immediately with **Auto-clean** (`--ephemeral`) |
+| **Bilingual i18n & Auto-Updater** | Follows your macOS language (English / 简体中文) with instant switching in Settings, Onboarding, Menu Bar, or `--lang`; checks GitHub Releases automatically with SHA-256 verification and atomic app replacement |
 | **Collapse to Menu Bar** | Red close (`⌘W`), yellow minimize (`⌘M`), or the sidebar button fades Castor cleanly into a monochrome template Menu Bar icon with live active task count |
 
 ### 2-step guided Accessibility & one-click editor wiring

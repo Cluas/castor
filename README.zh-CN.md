@@ -16,7 +16,7 @@
 
 <br>
 
-<img src="assets/screenshots/console-tasks.png" width="900" alt="Castor 桌面控制台：任务列表、Markdown 排版报告、对齐表格、Prompt 抽屉与多轮追问输入框" />
+<img src="assets/screenshots/zh-CN/console-tasks.png" width="900" alt="Castor 桌面控制台：任务列表、Markdown 排版报告、对齐表格、Prompt 抽屉与多轮追问输入框" />
 
 </div>
 
@@ -28,7 +28,7 @@
 
 - **单点辅助功能边界**：全系统只有 `/Applications/Castor.app` 持有 macOS 辅助功能（TCC）权限；你的终端、Antigravity、Claude Code、Codex CLI 与 Cursor 全部保持非特权状态。
 - **零弹窗后台执行**：任务静默派发到已授权的 Gemini 工作区会话中执行，绝不抢占当前前台窗口焦点。
-- **原生控制台与单色状态栏**：支持任务结果 **Markdown 排版渲染**、实时 **模型选择器**、运行中 **Guide** 纠偏与多轮 **Follow-up** 追问，窗口支持一键收起（`⌘M` / `⌘W`）至高颜值单色状态栏图标，实时显示进行中任务数。
+- **原生双语控制台与单色状态栏**：内置 **English / 简体中文** 双语界面（默认跟随系统语言，支持在控制台、引导页、状态栏菜单及 `--lang` 参数中实时切换），支持任务结果 **Markdown 排版渲染**、实时 **模型选择器**、运行中 **纠偏** 与多轮 **追问**，窗口可一键收起（`⌘M` / `⌘W`）至单色状态栏图标，实时显示进行中任务数，并支持 **自动检测更新与安全替换升级**。
 - **一键接入主流 AI 编辑器**：内置适配 `2024-11-05`、`2025-11-25` MCP Tasks 与 `2026-07-28` 无状态发现的 3 代 MCP 服务，一键写入 Antigravity CLI、Claude Code、Codex CLI 与 Cursor 配置。
 
 如果你希望在 macOS 15+ 上把 Gemini.app Task 模式打造成稳定、不打扰前台工作的后台研发/调研执行器，Castor 就是为你准备的。
@@ -103,10 +103,10 @@ Castor 桌面控制台（macOS App） &nbsp;·&nbsp; 菜单栏状态图标（`NS
 <table>
 <tr>
 <td width="50%">
-<img src="assets/screenshots/console-newtask.png" alt="新建任务弹窗：支持常用授权目录快选与动态模型下拉选择器" />
+<img src="assets/screenshots/zh-CN/console-newtask.png" alt="新建任务弹窗：支持常用授权目录快选与动态模型下拉选择器" />
 </td>
 <td width="50%">
-<img src="assets/screenshots/console-sessions.png" alt="Gemini 会话管理页：按目录分组展示会话状态、轮次与一键清理" />
+<img src="assets/screenshots/zh-CN/console-sessions.png" alt="Gemini 会话管理页：按目录分组展示会话状态、轮次与一键清理" />
 </td>
 </tr>
 </table>
@@ -117,6 +117,7 @@ Castor 桌面控制台（macOS App） &nbsp;·&nbsp; 菜单栏状态图标（`NS
 | **动态模型选择与兜底** | 优先静默读取 Gemini.app 当前可用模型档位（5 分钟缓存），未启动或不可访问时自动兜底常见预设（`Pro` / `Thinking` / `Fast`） |
 | **运行中纠偏与多轮续聊** | 任务进行中可发送 **Guide** 指令实时纠偏；完成后在 15 分钟保留窗口内直接发起 **Follow-up** 追问 |
 | **会话复用与自动清理** | 单会话最多复用 15 轮后自动轮换，后台自动回收超过每目录保留数（默认 2）的过期闲置会话，也支持开启「用完自动删除」 |
+| **多语言与自动检测更新** | 自动跟随 macOS 系统语言（简体中文 / English），支持菜单栏与设置页即时切换及 `--lang` 参数；内置 GitHub Releases 自动更新检测（启动与每 6 小时），支持 SHA-256 校验与原子替换升级 |
 | **一键收起至单色状态栏** | 点击窗口关闭（`⌘W`）、最小化（`⌘M`）或侧边栏按钮即可平滑收进单色状态栏模板图标，隐藏 Dock 图标并实时显示活跃任务数 |
 
 ### 两步拖拽授权与编辑器集成
@@ -126,10 +127,10 @@ Castor 桌面控制台（macOS App） &nbsp;·&nbsp; 菜单栏状态图标（`NS
 <table>
 <tr>
 <td width="50%">
-<img src="assets/screenshots/onboarding-accessibility.png" alt="两步拖拽授权界面：直观展示从 Castor 拖拽到系统设置的辅助功能权限" />
+<img src="assets/screenshots/zh-CN/onboarding-accessibility.png" alt="两步拖拽授权界面：直观展示从 Castor 拖拽到系统设置的辅助功能权限" />
 </td>
 <td width="50%">
-<img src="assets/screenshots/console-integrations.png" alt="系统集成管理页：一键启停后台服务、查看授权文件夹与配置 AI 编辑器" />
+<img src="assets/screenshots/zh-CN/console-integrations.png" alt="系统集成管理页：一键启停后台服务、查看授权文件夹与配置 AI 编辑器" />
 </td>
 </tr>
 </table>
