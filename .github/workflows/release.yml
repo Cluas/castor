@@ -59,18 +59,26 @@ jobs:
 
   update-homebrew-tap:
     needs: build-release
-    if: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN != '' }}
     runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Skip if tap token is not configured
+        if: env.TAP_TOKEN == ''
+        run: echo "HOMEBREW_TAP_GITHUB_TOKEN is not set; skipping automatic Homebrew tap update."
 
       - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != ''
+
+      - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != ''
         with:
           repository: ${{ vars.HOMEBREW_TAP_REPO || 'Cluas/homebrew-tap' }}
-          token: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          token: ${{ env.TAP_TOKEN }}
           path: tap-repo
 
       - name: Render and push Casks/castor.rb
+        if: env.TAP_TOKEN != ''
         run: |
           VERSION="${{ needs.build-release.outputs.version }}"
           SHA="${{ needs.build-release.outputs.sha256 }}"
