@@ -4,7 +4,7 @@ cask "castor" do
 
   url "https://github.com/Cluas/castor/releases/download/v#{version}/Castor-#{version}-arm64.dmg"
   name "Castor"
-  desc "Single-TCC LaunchAgent & 3-Era MCP Bridge for Gemini.app Task mode"
+  desc "Native macOS Console, Background Runner & MCP Bridge for Gemini.app Task mode"
   homepage "https://github.com/Cluas/castor"
 
   livecheck do
