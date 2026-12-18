@@ -1007,7 +1007,7 @@ public final class ConsoleStore: ObservableObject {
 
         store.availableModels = ["Pro", "Thinking", "Fast"]
         store.currentGeminiModel = "Pro"
-        store.newTaskDraft.dir = codeCastor
+        store.newTaskDraft.dir = "~/code/castor"
         store.newTaskDraft.model = "Pro"
         store.newTaskDraft.briefText = "Audit error handling in UnixSocketClient and add missing unit test coverage."
         store.newTaskDraft.mountResolution = MountResolveResult(

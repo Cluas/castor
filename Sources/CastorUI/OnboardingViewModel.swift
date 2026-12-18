@@ -229,8 +229,8 @@ public final class OnboardingViewModel: ObservableObject {
         tccResetMessage = "Resetting stale Accessibility entry..."
 
         let bundleID = bundleIdentifier
-        Task.detached(priority: .userInitiated) { [weak self] in
-            let exitCode: Int32 = {
+        Task { @MainActor [weak self] in
+            let exitCode: Int32 = await Task.detached(priority: .userInitiated) {
                 let process = Process()
                 process.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
                 process.arguments = ["reset", "Accessibility", bundleID]
@@ -245,26 +245,22 @@ public final class OnboardingViewModel: ObservableObject {
                 } catch {
                     return -1
                 }
-            }()
+            }.value
 
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                self.isResettingTCC = false
-                self.updateTCCStatus()
-                if exitCode == 0 {
-                    self.tccResetFailed = false
-                    self.tccResetMessage = "Stale entry cleared — drag Castor.app onto Settings now."
-                } else {
-                    self.tccResetFailed = true
-                    self.tccResetMessage = "In Settings, select Castor, click '−' to remove it, then drag Castor.app back in."
-                }
-                self.openAccessibilitySettings()
+            guard let self else { return }
+            self.isResettingTCC = false
+            self.updateTCCStatus()
+            if exitCode == 0 {
+                self.tccResetFailed = false
+                self.tccResetMessage = "Stale entry cleared — drag Castor.app onto Settings now."
+            } else {
+                self.tccResetFailed = true
+                self.tccResetMessage = "In Settings, select Castor, click '−' to remove it, then drag Castor.app back in."
             }
+            self.openAccessibilitySettings()
 
             try? await Task.sleep(nanoseconds: 250_000_000)
-            await MainActor.run { [weak self] in
-                self?.updateTCCStatus()
-            }
+            self.updateTCCStatus()
         }
     }
 
@@ -338,57 +334,60 @@ public final class OnboardingViewModel: ObservableObject {
             selectedAgents.contains($0)
         }
 
-        Task.detached(priority: .userInitiated) { [weak self] in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             do {
                 var notes: [String] = []
 
                 if doCliSymlink {
-                    await MainActor.run { self?.installStatusMessage = "Installing CLI command..." }
-                    let cliPath = try Self.installCliSymlink(to: binaryPath)
+                    self.installStatusMessage = "Installing CLI command..."
+                    let cliPath = try await Task.detached(priority: .userInitiated) {
+                        try Self.installCliSymlink(to: binaryPath)
+                    }.value
                     notes.append("CLI ready (\(cliPath))")
                 }
 
                 for agent in agentsToSetup {
-                    await MainActor.run { self?.installStatusMessage = "Connecting \(agent.rawValue)..." }
-                    _ = try AgentSetup.run(agent: agent, binaryPath: binaryPath)
+                    self.installStatusMessage = "Connecting \(agent.rawValue)..."
+                    try await Task.detached(priority: .userInitiated) {
+                        _ = try AgentSetup.run(agent: agent, binaryPath: binaryPath)
+                    }.value
                     notes.append("Connected \(agent.rawValue)")
                 }
 
                 if agentsToSetup.isEmpty {
-                    try Self.installWorkerSkillOnly()
+                    try await Task.detached(priority: .userInitiated) {
+                        try Self.installWorkerSkillOnly()
+                    }.value
                 }
 
                 if doLaunchAgent {
-                    await MainActor.run { self?.installStatusMessage = "Starting background service..." }
-                    _ = try LaunchAgentManager.install(binaryPath: binaryPath)
+                    self.installStatusMessage = "Starting background service..."
+                    try await Task.detached(priority: .userInitiated) {
+                        _ = try LaunchAgentManager.install(binaryPath: binaryPath)
+                    }.value
                     notes.append("Background service started")
                 }
 
-                await MainActor.run { self?.installStatusMessage = "Verifying background service..." }
+                self.installStatusMessage = "Verifying background service..."
                 let health = await Self.probeDaemonHealth()
                 let localTrusted = AXIsProcessTrusted()
 
-                await MainActor.run {
-                    guard let self else { return }
-                    self.daemonHealthy = health != nil
-                    self.daemonPid = health?.pid
-                    self.tccTrusted = (health?.tccTrusted ?? false) || localTrusted
-                    self.installDone = true
-                    if health != nil {
-                        notes.append("Service ready")
-                    } else if doLaunchAgent {
-                        notes.append("Service registered")
-                    }
-                    self.installStatusMessage = notes.joined(separator: " • ")
-                    self.isInstalling = false
+                self.daemonHealthy = health != nil
+                self.daemonPid = health?.pid
+                self.tccTrusted = (health?.tccTrusted ?? false) || localTrusted
+                self.installDone = true
+                if health != nil {
+                    notes.append("Service ready")
+                } else if doLaunchAgent {
+                    notes.append("Service registered")
                 }
+                self.installStatusMessage = notes.joined(separator: " • ")
+                self.isInstalling = false
             } catch {
-                await MainActor.run {
-                    guard let self else { return }
-                    self.installErrorMessage = error.localizedDescription
-                    self.installStatusMessage = nil
-                    self.isInstalling = false
-                }
+                self.installErrorMessage = error.localizedDescription
+                self.installStatusMessage = nil
+                self.isInstalling = false
             }
         }
     }
