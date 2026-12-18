@@ -233,7 +233,29 @@ func runCLI() async -> Int32 {
             let resolvedSocket = socketPath.map { URL(fileURLWithPath: CastorPaths.canonicalPath($0)) } ?? CastorPaths.socketPath()
             let store = try SQLiteStore(dbPath: resolvedDB)
             let ax = GeminiAXDriver()
-            let service = DaemonService(store: store, ax: ax, socketURL: resolvedSocket)
+            let env = ProcessInfo.processInfo.environment
+            var supervisorConfig = TaskSupervisorConfig()
+            if let raw = env["CASTOR_RESERVE_SEC"], let val = Double(raw), val >= 0 {
+                supervisorConfig.reserveDurationSec = val
+            }
+            if let raw = env["CASTOR_AUTO_GC"]?.lowercased() {
+                supervisorConfig.autoGcEnabled = !(["0", "false", "no", "off"].contains(raw))
+            }
+            if let raw = env["CASTOR_AUTO_GC_KEEP"], let val = Int(raw), val >= 0 {
+                supervisorConfig.autoGcKeepPerMount = val
+            }
+            if let raw = env["CASTOR_MAX_SLOT_TURNS"], let val = Int(raw), val >= 0 {
+                supervisorConfig.maxSlotTurns = val
+            }
+            if let raw = env["CASTOR_AUTO_GC_INTERVAL_SEC"], let val = Double(raw), val > 0 {
+                supervisorConfig.autoGcIntervalSec = val
+            }
+            let service = DaemonService(
+                store: store,
+                ax: ax,
+                socketURL: resolvedSocket,
+                supervisorConfig: supervisorConfig
+            )
 
             // Ignore default SIGINT/SIGTERM and handle gracefully via DispatchSource
             Darwin.signal(SIGINT, SIG_IGN)
@@ -264,7 +286,7 @@ func runCLI() async -> Int32 {
             await server.run()
             return 0
 
-        case .run(let dir, let brief, let model, let convTitle, let timeoutSec, let background, let allowFolderMenu, let json):
+        case .run(let dir, let brief, let model, let convTitle, let timeoutSec, let background, let allowFolderMenu, let ephemeral, let json):
             let client = makeClient()
             let params = TaskSubmitParams(
                 dir: CastorPaths.canonicalPath(dir),
@@ -272,7 +294,8 @@ func runCLI() async -> Int32 {
                 model: model,
                 timeoutSec: timeoutSec,
                 convTitle: convTitle,
-                allowFolderMenu: allowFolderMenu
+                allowFolderMenu: allowFolderMenu,
+                ephemeral: ephemeral ? true : nil
             )
             let res: TaskSubmitResult = try await client.callTyped(method: "task.submit", params: params, timeoutSec: 60.0)
             if background {

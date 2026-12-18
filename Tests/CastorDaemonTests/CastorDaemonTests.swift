@@ -22,7 +22,14 @@ struct CastorDaemonTests {
             maxGeminiUptimeSec: 20 * 3600,
             slowAxThresholdMs: 5000.0,
             slowAxConsecutiveCount: 3,
-            draftBackupDir: draftBackupDir
+            draftBackupDir: draftBackupDir,
+            autoGcEnabled: true,
+            autoGcIntervalSec: 300.0,
+            autoGcKeepPerMount: 2,
+            maxSlotTurns: 15,
+            maxDeleteAttempts: 5,
+            ephemeralCleanupPollIntervalSec: 0.02,
+            ephemeralCleanupMaxWaitSec: 0.5
         )
     }
 
@@ -1263,6 +1270,238 @@ struct CastorDaemonTests {
         let healthClient = try TestUnixClient(socketURL: socketURL)
         let healthResp = try healthClient.rpc(method: "daemon.health")
         #expect(healthResp.error == nil)
+    }
+
+    // MARK: - 16. Ephemeral auto-delete, maxSlotTurns retirement & Watchdog Auto-GC
+
+    @Test("Ephemeral task retires and deletes conversation on done, but preserves blocked conversation for followup")
+    func ephemeralAutoDeleteAndBlockedPreservation() async throws {
+        let projectDir = try makeTempTestDir(prefix: "eph")
+        defer { try? FileManager.default.removeItem(at: projectDir) }
+
+        let store = InMemoryStore()
+        let ax = MockAXDriver(connectedFolders: [projectDir.path])
+        let supervisor = TaskSupervisor(store: store, ax: ax, config: fastConfig())
+        await supervisor.start()
+        defer { Task { await supervisor.stop() } }
+
+        // 1. Ephemeral task completes -> slot retired and deleted cleanly
+        let ephDone = try await supervisor.submit(TaskSubmitParams(
+            dir: projectDir.path,
+            briefText: "One-shot read task",
+            ephemeral: true
+        )).task
+        let doneConv = try #require(ephDone.convId)
+
+        let receipt = CTPDoneReceipt(taskId: ephDone.taskId, nonce: ephDone.nonce, status: .ok, summary: "Done one-shot")
+        try CDPCodec.encoder.encode(receipt).write(
+            to: URL(fileURLWithPath: ephDone.mailboxDir).appendingPathComponent("done.json"),
+            options: .atomic
+        )
+        await ax.setSidebarConv(SidebarConvSnapshot(convId: doneConv, titleDesc: "Done", isBusy: false, needsAttention: false, isSelected: false))
+
+        let removedFromStore = await waitUntil(timeoutSec: 3.0) {
+            (try? await store.loadSlot(accountAlias: "tester", convId: doneConv)) == nil
+        }
+        #expect(removedFromStore)
+        #expect(await ax.deleteCalls.contains(doneConv))
+
+        // 2. Ephemeral task ending in `.blocked` must NOT delete conversation so host can followup
+        let ephBlocked = try await supervisor.submit(TaskSubmitParams(
+            dir: projectDir.path,
+            briefText: "May ask for confirmation",
+            ephemeral: true
+        )).task
+        let blockedConv = try #require(ephBlocked.convId)
+        #expect(blockedConv != doneConv)
+
+        let blockedReceipt = CTPDoneReceipt(
+            taskId: ephBlocked.taskId,
+            nonce: ephBlocked.nonce,
+            status: .blocked,
+            summary: "Need approval",
+            blocked: CTPBlocker(kind: "confirmation", message: "Proceed?")
+        )
+        try CDPCodec.encoder.encode(blockedReceipt).write(
+            to: URL(fileURLWithPath: ephBlocked.mailboxDir).appendingPathComponent("done.json"),
+            options: .atomic
+        )
+        await ax.setSidebarConv(SidebarConvSnapshot(convId: blockedConv, titleDesc: "Blocked", isBusy: false, needsAttention: false, isSelected: false))
+
+        let becameBlocked = await waitUntil(timeoutSec: 3.0) {
+            (try? await supervisor.get(TaskGetParams(taskId: ephBlocked.taskId)).task.phase) == .blocked
+        }
+        #expect(becameBlocked)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        let keptSlot = try #require(try await store.loadSlot(accountAlias: "tester", convId: blockedConv))
+        #expect(keptSlot.status == .idle)
+        #expect(!(await ax.deleteCalls.contains(blockedConv)))
+    }
+
+    @Test("Slot reaching maxSlotTurns auto-retires and gets cleaned up after task completion")
+    func maxSlotTurnsAutoRetire() async throws {
+        let projectDir = try makeTempTestDir(prefix: "maxturns")
+        defer { try? FileManager.default.removeItem(at: projectDir) }
+
+        var cfg = fastConfig()
+        cfg.maxSlotTurns = 2
+
+        let store = InMemoryStore()
+        let ax = MockAXDriver(connectedFolders: [projectDir.path])
+        let now = Date()
+        await ax.setSidebarConv(SidebarConvSnapshot(convId: "conv-turn-limit", titleDesc: "Used once", isBusy: false, needsAttention: false, isSelected: false))
+        try await store.upsertSlot(SlotRecord(
+            accountAlias: "tester",
+            convId: "conv-turn-limit",
+            mountDir: projectDir.path,
+            status: .idle,
+            turns: 1,
+            lastUsedAt: now.addingTimeInterval(-60),
+            createdAt: now.addingTimeInterval(-120)
+        ))
+
+        let supervisor = TaskSupervisor(store: store, ax: ax, config: cfg)
+        await supervisor.start()
+        defer { Task { await supervisor.stop() } }
+
+        let task = try await supervisor.submit(TaskSubmitParams(
+            dir: projectDir.path,
+            briefText: "Second turn pushes turns=2 == maxSlotTurns"
+        )).task
+        #expect(task.convId == "conv-turn-limit")
+
+        let receipt = CTPDoneReceipt(taskId: task.taskId, nonce: task.nonce, status: .ok, summary: "Turn 2 done")
+        try CDPCodec.encoder.encode(receipt).write(
+            to: URL(fileURLWithPath: task.mailboxDir).appendingPathComponent("done.json"),
+            options: .atomic
+        )
+        await ax.setSidebarConv(SidebarConvSnapshot(convId: "conv-turn-limit", titleDesc: "Done", isBusy: false, needsAttention: false, isSelected: false))
+
+        let retiredAndDeleted = await waitUntil(timeoutSec: 3.0) {
+            (try? await store.loadSlot(accountAlias: "tester", convId: "conv-turn-limit")) == nil
+        }
+        #expect(retiredAndDeleted)
+        #expect(await ax.deleteCalls == ["conv-turn-limit"])
+    }
+
+    @Test("Watchdog auto-GC prunes expired excess slots, preserves reserved slots, handles convLost and skipped_hidden safely")
+    func watchdogAutoGCAndDeleteEdgeCases() async throws {
+        let projectDir = try makeTempTestDir(prefix: "autogc")
+        defer { try? FileManager.default.removeItem(at: projectDir) }
+
+        var cfg = fastConfig()
+        cfg.autoGcEnabled = true
+        cfg.autoGcKeepPerMount = 1
+        cfg.autoGcIntervalSec = 0.05
+        cfg.maxDeleteAttempts = 3
+
+        let store = InMemoryStore()
+        let ax = MockAXDriver(connectedFolders: [projectDir.path])
+        let now = Date()
+
+        for cid in ["c-reserved", "c-newest", "c-expired-excess", "c-already-gone", "c-hidden-retry"] {
+            await ax.setSidebarConv(SidebarConvSnapshot(convId: cid, titleDesc: cid, isBusy: false, needsAttention: false, isSelected: false))
+        }
+
+        // c-reserved: active 1h reservation -> must never be auto-pruned
+        try await store.upsertSlot(SlotRecord(
+            accountAlias: "tester",
+            convId: "c-reserved",
+            mountDir: projectDir.path,
+            status: .idle,
+            reservedUntil: now.addingTimeInterval(3600),
+            lastUsedAt: now.addingTimeInterval(-300),
+            createdAt: now.addingTimeInterval(-500)
+        ))
+        // c-newest: expired reservation but newest -> kept as reserved #1 (Wait: c-reserved takes keep slot 0, so let's keep 2)
+        cfg.autoGcKeepPerMount = 2
+        try await store.upsertSlot(SlotRecord(
+            accountAlias: "tester",
+            convId: "c-newest",
+            mountDir: projectDir.path,
+            status: .idle,
+            reservedUntil: now.addingTimeInterval(-10),
+            lastUsedAt: now.addingTimeInterval(-30),
+            createdAt: now.addingTimeInterval(-400)
+        ))
+        // c-expired-excess: older expired idle beyond keepPerMount=2 -> deleted by full GC
+        try await store.upsertSlot(SlotRecord(
+            accountAlias: "tester",
+            convId: "c-expired-excess",
+            mountDir: projectDir.path,
+            status: .idle,
+            reservedUntil: now.addingTimeInterval(-120),
+            lastUsedAt: now.addingTimeInterval(-200),
+            createdAt: now.addingTimeInterval(-600)
+        ))
+        // c-already-gone: retired slot whose AX delete throws .convLost -> treated as deleted
+        try await store.upsertSlot(SlotRecord(
+            accountAlias: "tester",
+            convId: "c-already-gone",
+            mountDir: projectDir.path,
+            status: .retired,
+            lastUsedAt: now.addingTimeInterval(-100),
+            createdAt: now.addingTimeInterval(-700)
+        ))
+        // c-hidden-retry: retired slot returning skipped_hidden on first tick, succeeds on second tick without losing attempts
+        try await store.upsertSlot(SlotRecord(
+            accountAlias: "tester",
+            convId: "c-hidden-retry",
+            mountDir: projectDir.path,
+            status: .retired,
+            deleteAttempts: 2,
+            lastUsedAt: now.addingTimeInterval(-100),
+            createdAt: now.addingTimeInterval(-800)
+        ))
+
+        let attemptState = HiddenAttemptFlag()
+        await ax.setDeleteBehavior { convId in
+            if convId == "c-already-gone" {
+                throw CastorError(code: .convLost, message: "missing from sidebar")
+            }
+            if convId == "c-hidden-retry", await attemptState.consumeFirstHidden() {
+                throw CastorError(
+                    code: .windowUnavailable,
+                    message: "hidden window",
+                    retryable: true,
+                    details: ["skipped_hidden": "true"]
+                )
+            }
+            return true
+        }
+
+        let supervisor = TaskSupervisor(store: store, ax: ax, config: cfg)
+        await supervisor.start()
+        defer { Task { await supervisor.stop() } }
+
+        // Tick 1: deletes c-expired-excess and c-already-gone; c-hidden-retry skipped without incrementing deleteAttempts
+        try await Task.sleep(nanoseconds: 60_000_000)
+        await supervisor.runWatchdogTick()
+
+        #expect(try await store.loadSlot(accountAlias: "tester", convId: "c-reserved")?.status == .idle)
+        #expect(try await store.loadSlot(accountAlias: "tester", convId: "c-newest")?.status == .idle)
+        #expect(try await store.loadSlot(accountAlias: "tester", convId: "c-expired-excess") == nil)
+        #expect(try await store.loadSlot(accountAlias: "tester", convId: "c-already-gone") == nil)
+
+        let pendingHidden = try #require(try await store.loadSlot(accountAlias: "tester", convId: "c-hidden-retry"))
+        #expect(pendingHidden.status == .retired)
+        #expect(pendingHidden.deleteAttempts == 2) // skipped_hidden did NOT burn retry attempt!
+
+        // Tick 2: window visible now -> retries c-hidden-retry and deletes it cleanly
+        try await Task.sleep(nanoseconds: 60_000_000)
+        await supervisor.runWatchdogTick()
+        #expect(try await store.loadSlot(accountAlias: "tester", convId: "c-hidden-retry") == nil)
+    }
+}
+
+private actor HiddenAttemptFlag {
+    private var isFirst = true
+    func consumeFirstHidden() -> Bool {
+        if isFirst {
+            isFirst = false
+            return true
+        }
+        return false
     }
 }
 

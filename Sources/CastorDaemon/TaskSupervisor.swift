@@ -17,6 +17,13 @@ public struct TaskSupervisorConfig: Sendable, Equatable {
     public var slowAxThresholdMs: Double
     public var slowAxConsecutiveCount: Int
     public var draftBackupDir: URL?
+    public var autoGcEnabled: Bool
+    public var autoGcIntervalSec: Double
+    public var autoGcKeepPerMount: Int
+    public var maxSlotTurns: Int
+    public var maxDeleteAttempts: Int
+    public var ephemeralCleanupPollIntervalSec: Double
+    public var ephemeralCleanupMaxWaitSec: Double
 
     public init(
         sidebarPollIntervalSec: Double = 2.0,
@@ -28,12 +35,19 @@ public struct TaskSupervisorConfig: Sendable, Equatable {
         idleConfirmSec: Double = 0.5,
         nudgeGraceSec: Double = 5.0,
         maxContinueAttempts: Int = 2,
-        reserveDurationSec: TimeInterval = 7200,
+        reserveDurationSec: TimeInterval = 900,
         maxGeminiRssBytes: UInt64 = 4 * 1024 * 1024 * 1024,
         maxGeminiUptimeSec: Double = 20 * 3600,
         slowAxThresholdMs: Double = 5000.0,
         slowAxConsecutiveCount: Int = 3,
-        draftBackupDir: URL? = nil
+        draftBackupDir: URL? = nil,
+        autoGcEnabled: Bool = true,
+        autoGcIntervalSec: Double = 300.0,
+        autoGcKeepPerMount: Int = 2,
+        maxSlotTurns: Int = 15,
+        maxDeleteAttempts: Int = 5,
+        ephemeralCleanupPollIntervalSec: Double = 0.5,
+        ephemeralCleanupMaxWaitSec: Double = 6.0
     ) {
         self.sidebarPollIntervalSec = sidebarPollIntervalSec
         self.watchdogIntervalSec = watchdogIntervalSec
@@ -50,6 +64,13 @@ public struct TaskSupervisorConfig: Sendable, Equatable {
         self.slowAxThresholdMs = slowAxThresholdMs
         self.slowAxConsecutiveCount = slowAxConsecutiveCount
         self.draftBackupDir = draftBackupDir
+        self.autoGcEnabled = autoGcEnabled
+        self.autoGcIntervalSec = autoGcIntervalSec
+        self.autoGcKeepPerMount = autoGcKeepPerMount
+        self.maxSlotTurns = maxSlotTurns
+        self.maxDeleteAttempts = maxDeleteAttempts
+        self.ephemeralCleanupPollIntervalSec = ephemeralCleanupPollIntervalSec
+        self.ephemeralCleanupMaxWaitSec = ephemeralCleanupMaxWaitSec
     }
 }
 
@@ -81,12 +102,14 @@ public actor TaskSupervisor {
     private var watchdogTask: Task<Void, Never>?
     private var isStarted = false
 
-    // Watchdog state
+    // Watchdog & GC state
     private var wasScreenLocked = false
     private var wasGeminiRunning = false
     private var watchdogInitialized = false
     private var isRestartingGemini = false
     private var consecutiveSlowAxCount = 0
+    private var lastAutoGcAt: Date = .distantPast
+    private var cleanupTasks: [UUID: Task<Void, Never>] = [:]
 
     public init(
         store: any CastorStoring,
@@ -216,6 +239,11 @@ public actor TaskSupervisor {
         }
         activeTasks.removeAll()
 
+        for (_, cleanupTask) in cleanupTasks {
+            cleanupTask.cancel()
+        }
+        cleanupTasks.removeAll()
+
         for (_, sub) in subscribers {
             sub.continuation.finish()
         }
@@ -229,23 +257,33 @@ public actor TaskSupervisor {
     // MARK: - Event Subscriptions
 
     public func subscribe(taskId: String? = nil) async -> AsyncStream<CDPEvent> {
-        // Guard against fast-completion race: if subscribing to a specific task that is
-        // already terminal in store, immediately yield its terminal task.state event and finish.
-        if let filterId = taskId, activeTasks[filterId] == nil {
-            if let persisted = try? await store.loadTask(taskId: filterId), persisted.phase.isTerminal {
-                let doneURL = URL(fileURLWithPath: persisted.mailboxDir, isDirectory: true)
+        // Guard against fast-completion and actor-reentrancy races: if subscribing to a specific task
+        // that is already terminal (either in activeTasks mid-transition or persisted in store),
+        // immediately yield its terminal task.state event and finish.
+        if let filterId = taskId {
+            let activeTask = activeTasks[filterId]?.task
+            let resolvedTask: TaskRecord?
+            if let activeTask, activeTask.phase.isTerminal {
+                resolvedTask = activeTask
+            } else if activeTask == nil {
+                resolvedTask = try? await store.loadTask(taskId: filterId)
+            } else {
+                resolvedTask = nil
+            }
+            if let terminalTask = resolvedTask, terminalTask.phase.isTerminal {
+                let doneURL = URL(fileURLWithPath: terminalTask.mailboxDir, isDirectory: true)
                     .appendingPathComponent("done.json", isDirectory: false)
                 let blocked: CTPBlocker?
                 if case .valid(let receipt) = MailboxWatcher.readValidatedReceipt(
                     doneURL: doneURL,
-                    expectedTaskId: persisted.taskId,
-                    expectedNonce: persisted.nonce
+                    expectedTaskId: terminalTask.taskId,
+                    expectedNonce: terminalTask.nonce
                 ) {
                     blocked = receipt.blocked
                 } else {
                     blocked = nil
                 }
-                let terminalEvent = Self.makeTaskStateEvent(persisted, blocked: blocked)
+                let terminalEvent = Self.makeTaskStateEvent(terminalTask, blocked: blocked)
                 return AsyncStream { continuation in
                     continuation.yield(terminalEvent)
                     continuation.finish()
@@ -341,6 +379,7 @@ public actor TaskSupervisor {
             summary: nil,
             error: nil,
             protocolFallback: false,
+            ephemeral: params.ephemeral ?? false,
             timeoutSec: timeoutSec,
             continueCount: 0,
             createdAt: now,
@@ -501,12 +540,11 @@ public actor TaskSupervisor {
                 persisted.convId = res.convId
                 persisted.model = res.modelUsed ?? persisted.model
                 try? await store.saveTask(persisted)
-                let reserve = persisted.phase == .cancelled ? 0 : config.reserveDurationSec
-                try? await scheduler.releaseSlot(
-                    accountAlias: accountAlias,
+                let reserve: TimeInterval? = persisted.phase == .cancelled ? 0 : nil
+                await finalizeSlotAfterTask(
+                    task: persisted,
                     convId: res.convId,
-                    outcome: persisted.phase.rawValue,
-                    reserveDurationSec: reserve,
+                    reserveOverrideSec: reserve,
                     now: Date()
                 )
                 return TaskSubmitResult(task: persisted)
@@ -1375,9 +1413,37 @@ public actor TaskSupervisor {
             wasGeminiRunning = true
         }
 
-        // Do not attempt restarts when Gemini isn't running or screen/display is locked/asleep
+        // Do not attempt GC or restarts when Gemini isn't running or screen/display is locked/asleep
         guard sys.geminiRunning, !sys.screenLocked, !sys.displayAsleep, !isRestartingGemini else {
             return
+        }
+
+        if config.autoGcEnabled {
+            let now = Date()
+            let fullGcDue = now.timeIntervalSince(lastAutoGcAt) >= config.autoGcIntervalSec
+            if fullGcDue {
+                lastAutoGcAt = now
+            }
+            if let gcRes = try? await scheduler.autoPrunePool(
+                keepPerMount: config.autoGcKeepPerMount,
+                retiredOnly: !fullGcDue,
+                maxDeleteAttempts: config.maxDeleteAttempts,
+                accountAlias: sys.activeUserAlias,
+                now: now
+            ), !gcRes.deletedConvIds.isEmpty || !gcRes.pendingConvIds.isEmpty {
+                if !gcRes.deletedConvIds.isEmpty {
+                    emitEvent(CDPEvent(
+                        event: "daemon.watchdog",
+                        taskId: nil,
+                        payload: .object([
+                            "kind": .string("slot_gc_pruned"),
+                            "deleted_count": .int(Int64(gcRes.deletedConvIds.count)),
+                            "deleted_conv_ids": .array(gcRes.deletedConvIds.map { .string($0) }),
+                            "pending_count": .int(Int64(gcRes.pendingConvIds.count)),
+                        ])
+                    ))
+                }
+            }
         }
 
         let isForcedSlow = consecutiveSlowAxCount >= config.slowAxConsecutiveCount
@@ -1613,14 +1679,114 @@ public actor TaskSupervisor {
                 ctx.watcher.stop()
             }
             if releaseSlot, let convId = task.convId {
-                try? await scheduler.releaseSlot(
-                    accountAlias: task.accountAlias,
+                await finalizeSlotAfterTask(
+                    task: task,
                     convId: convId,
-                    outcome: nextPhase.rawValue,
-                    reserveDurationSec: reserveOverrideSec ?? config.reserveDurationSec,
+                    reserveOverrideSec: reserveOverrideSec,
                     now: now
                 )
             }
+        }
+    }
+
+    private func finalizeSlotAfterTask(
+        task: TaskRecord,
+        convId: String,
+        reserveOverrideSec: TimeInterval?,
+        now: Date
+    ) async {
+        let shouldRetireEphemeral = task.ephemeral && task.phase != .blocked
+        let currentSlot = try? await store.loadSlot(accountAlias: task.accountAlias, convId: convId)
+        let exceededMaxTurns = config.maxSlotTurns > 0 && (currentSlot?.turns ?? 0) >= config.maxSlotTurns && task.phase != .blocked
+
+        if shouldRetireEphemeral || exceededMaxTurns {
+            let reason = shouldRetireEphemeral ? "ephemeral" : "max_turns"
+            try? await scheduler.retireSlot(
+                accountAlias: task.accountAlias,
+                convId: convId,
+                outcome: task.phase.rawValue,
+                now: now
+            )
+            emitEvent(CDPEvent(
+                event: "daemon.watchdog",
+                taskId: nil,
+                payload: .object([
+                    "kind": .string("slot_retired"),
+                    "conv_id": .string(convId),
+                    "reason": .string(reason),
+                ])
+            ))
+            scheduleRetiredSlotCleanup(accountAlias: task.accountAlias, convId: convId, reason: reason)
+        } else {
+            try? await scheduler.releaseSlot(
+                accountAlias: task.accountAlias,
+                convId: convId,
+                outcome: task.phase.rawValue,
+                reserveDurationSec: reserveOverrideSec ?? config.reserveDurationSec,
+                now: now
+            )
+        }
+    }
+
+    private func scheduleRetiredSlotCleanup(accountAlias: String, convId: String, reason: String) {
+        let cleanupId = UUID()
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.performRetiredSlotCleanup(
+                cleanupId: cleanupId,
+                accountAlias: accountAlias,
+                convId: convId,
+                reason: reason
+            )
+        }
+        cleanupTasks[cleanupId] = task
+    }
+
+    private func performRetiredSlotCleanup(
+        cleanupId: UUID,
+        accountAlias: String,
+        convId: String,
+        reason: String
+    ) async {
+        defer { cleanupTasks.removeValue(forKey: cleanupId) }
+
+        let deadline = Date().addingTimeInterval(max(0.0, config.ephemeralCleanupMaxWaitSec))
+        let pollNs = max(20_000_000, UInt64(config.ephemeralCleanupPollIntervalSec * 1_000_000_000))
+
+        while !Task.isCancelled {
+            let snapshot = (try? await ax.sidebarSnapshot()) ?? []
+            if let item = snapshot.first(where: { $0.convId == convId }) {
+                if !item.isBusy && !item.needsAttention {
+                    break
+                }
+            } else {
+                // Conversation not visible or already removed; break immediately so autoPrunePool reconciles it.
+                break
+            }
+            if Date() >= deadline {
+                break
+            }
+            try? await Task.sleep(nanoseconds: pollNs)
+        }
+
+        guard !Task.isCancelled else { return }
+
+        if let res = try? await scheduler.autoPrunePool(
+            keepPerMount: config.autoGcKeepPerMount,
+            retiredOnly: true,
+            maxDeleteAttempts: config.maxDeleteAttempts,
+            accountAlias: accountAlias,
+            now: Date()
+        ), res.deletedConvIds.contains(convId) {
+            emitEvent(CDPEvent(
+                event: "daemon.watchdog",
+                taskId: nil,
+                payload: .object([
+                    "kind": .string("slot_gc_deleted"),
+                    "conv_id": .string(convId),
+                    "reason": .string(reason),
+                ])
+            ))
         }
     }
 

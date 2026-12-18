@@ -98,12 +98,12 @@ public actor SQLiteStore: CastorStoring {
             task_id, nonce, account_alias, project_dir, mount_dir,
             conv_id, conv_title, model, phase, brief_text,
             result_path, mailbox_dir, summary, error_json, protocol_fallback,
-            timeout_sec, continue_count, created_at, updated_at, finished_at
+            timeout_sec, continue_count, created_at, updated_at, finished_at, ephemeral
         ) VALUES (
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
-            ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?
         )
         ON CONFLICT(task_id) DO UPDATE SET
             nonce = excluded.nonce,
@@ -124,7 +124,8 @@ public actor SQLiteStore: CastorStoring {
             continue_count = excluded.continue_count,
             created_at = excluded.created_at,
             updated_at = excluded.updated_at,
-            finished_at = excluded.finished_at;
+            finished_at = excluded.finished_at,
+            ephemeral = excluded.ephemeral;
         """
 
         let stmt = try prepare(db: db, sql: sql)
@@ -150,6 +151,7 @@ public actor SQLiteStore: CastorStoring {
         sqlite3_bind_double(stmt, 18, task.createdAt.timeIntervalSince1970)
         sqlite3_bind_double(stmt, 19, task.updatedAt.timeIntervalSince1970)
         bindOptionalDouble(stmt, 20, task.finishedAt?.timeIntervalSince1970)
+        sqlite3_bind_int(stmt, 21, task.ephemeral ? 1 : 0)
 
         let rc = sqlite3_step(stmt)
         guard rc == SQLITE_DONE else {
@@ -164,7 +166,7 @@ public actor SQLiteStore: CastorStoring {
             task_id, nonce, account_alias, project_dir, mount_dir,
             conv_id, conv_title, model, phase, brief_text,
             result_path, mailbox_dir, summary, error_json, protocol_fallback,
-            timeout_sec, continue_count, created_at, updated_at, finished_at
+            timeout_sec, continue_count, created_at, updated_at, finished_at, ephemeral
         FROM tasks
         WHERE task_id = ?
         LIMIT 1;
@@ -194,7 +196,7 @@ public actor SQLiteStore: CastorStoring {
             task_id, nonce, account_alias, project_dir, mount_dir,
             conv_id, conv_title, model, phase, brief_text,
             result_path, mailbox_dir, summary, error_json, protocol_fallback,
-            timeout_sec, continue_count, created_at, updated_at, finished_at
+            timeout_sec, continue_count, created_at, updated_at, finished_at, ephemeral
         FROM tasks
         \(whereClause)
         ORDER BY updated_at DESC, created_at DESC, task_id ASC
@@ -888,6 +890,7 @@ public actor SQLiteStore: CastorStoring {
             summary: readOptionalText(stmt, 12),
             error: errorValue,
             protocolFallback: sqlite3_column_int(stmt, 14) != 0,
+            ephemeral: sqlite3_column_int(stmt, 20) != 0,
             timeoutSec: sqlite3_column_double(stmt, 15),
             continueCount: Int(sqlite3_column_int64(stmt, 16)),
             createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 17)),

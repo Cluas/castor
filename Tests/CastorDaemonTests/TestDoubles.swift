@@ -189,6 +189,7 @@ actor MockAXDriver: AXDriving {
     var attentionBehavior: (@Sendable (String) -> AXAttentionActionResult)?
     var draftInfo = AXDraftInfo(composerReady: true, hasDraft: false, draftLength: 0, draftText: nil)
     var deleteFailConvIds: Set<String> = []
+    var deleteBehavior: (@Sendable (String) async throws -> Bool)?
     var currentModel: String? = "Neon"
     var onContinueHook: (@Sendable (ContinueCall) -> AXContinueResult)?
 
@@ -246,6 +247,10 @@ actor MockAXDriver: AXDriving {
 
     func setDeleteFailConvIds(_ ids: Set<String>) {
         self.deleteFailConvIds = ids
+    }
+
+    func setDeleteBehavior(_ handler: (@Sendable (String) async throws -> Bool)?) {
+        self.deleteBehavior = handler
     }
 
     func resetSidebarSnapshotCount() {
@@ -418,6 +423,13 @@ actor MockAXDriver: AXDriving {
 
     func deleteConv(convId: String) async throws -> Bool {
         deleteCalls.append(convId)
+        if let behavior = deleteBehavior {
+            let deleted = try await behavior(convId)
+            if deleted {
+                sidebarConvs.removeValue(forKey: convId)
+            }
+            return deleted
+        }
         if deleteFailConvIds.contains(convId) {
             return false
         }

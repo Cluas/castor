@@ -319,6 +319,8 @@ struct CastorMCPServerTests {
         let tools = try #require(listResps.first?["result"]?["tools"]?.arrayValue)
         let toolNames = Set(tools.compactMap { $0["name"]?.stringValue })
         #expect(toolNames == Set(["dispatch", "followup", "steer", "cancel", "status", "pool_status"]))
+        let dispatchTool = try #require(tools.first { $0["name"]?.stringValue == "dispatch" })
+        #expect(dispatchTool["inputSchema"]?["properties"]?["ephemeral"]?["type"]?.stringValue == "boolean")
 
         // background dispatch
         let bgResps = try await harness.sendAndHandle(.object([
@@ -704,7 +706,11 @@ struct CLISetupTests {
         #expect(try CLIParser.parse(["daemon", "--socket", "/tmp/s.sock"]) == .daemon(socketPath: "/tmp/s.sock", dbPath: nil))
         #expect(try CLIParser.parse(["mcp"]) == .mcp(socketPath: nil))
         #expect(try CLIParser.parse(["run", "--dir", "/tmp", "--brief", "hello", "--timeout-min", "2", "--background"]) ==
-            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: 120.0, background: true, allowFolderMenu: nil, json: false))
+            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: 120.0, background: true, allowFolderMenu: nil, ephemeral: false, json: false))
+        #expect(try CLIParser.parse(["run", "--dir", "/tmp", "--brief", "hello", "--ephemeral"]) ==
+            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: nil, background: false, allowFolderMenu: nil, ephemeral: true, json: false))
+        #expect(try CLIParser.parse(["run", "--dir", "/tmp", "--brief", "hello", "--auto-delete"]) ==
+            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: nil, background: false, allowFolderMenu: nil, ephemeral: true, json: false))
         #expect(try CLIParser.parse(["followup", "--conv-id", "c1", "--dir", "/tmp", "--text", "next"]) ==
             .followup(convId: "c1", dir: "/tmp", text: "next", model: nil, timeoutSec: nil, background: false, json: false))
         #expect(try CLIParser.parse(["steer", "t1", "change", "plan"]) == .steer(taskId: "t1", text: "change plan", json: false))

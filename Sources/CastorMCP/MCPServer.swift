@@ -337,6 +337,7 @@ public final class MCPServer: @unchecked Sendable {
                         "timeout_min": .object(["type": .string("number"), "description": .string("Task timeout in minutes (> 0).")]),
                         "wait_seconds": .object(["type": .string("number"), "description": .string("Max seconds to wait synchronously (> 0).")]),
                         "allow_folder_menu": .object(["type": .string("boolean"), "description": .string("Allow creating a new conversation via folder menu.")]),
+                        "ephemeral": .object(["type": .string("boolean"), "description": .string("If true, automatically retire and delete the Gemini.app conversation after task completion.")]),
                     ]),
                     "required": .array([.string("dir"), .string("brief")]),
                 ]),
@@ -480,6 +481,7 @@ public final class MCPServer: @unchecked Sendable {
         let convTitle = try optionalNonEmptyString(arguments, key: "conv_title")
         let background = try optionalBool(arguments, key: "background") ?? false
         let allowFolderMenu = try optionalBool(arguments, key: "allow_folder_menu")
+        let ephemeral = try optionalBool(arguments, key: "ephemeral")
 
         let timeoutSec = try parseTimeoutSeconds(arguments: arguments)
         let waitSec = try optionalPositiveNumber(arguments, key: "wait_seconds")
@@ -490,7 +492,8 @@ public final class MCPServer: @unchecked Sendable {
             model: model,
             timeoutSec: timeoutSec,
             convTitle: convTitle,
-            allowFolderMenu: allowFolderMenu
+            allowFolderMenu: allowFolderMenu,
+            ephemeral: ephemeral
         )
 
         do {

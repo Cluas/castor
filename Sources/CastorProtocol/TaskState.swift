@@ -70,11 +70,36 @@ public struct TaskRecord: Codable, Sendable, Equatable {
     public var summary: String?
     public var error: CastorError?
     public var protocolFallback: Bool
+    public var ephemeral: Bool
     public var timeoutSec: Double
     public var continueCount: Int
     public var createdAt: Date
     public var updatedAt: Date
     public var finishedAt: Date?
+
+    enum CodingKeys: String, CodingKey {
+        case taskId
+        case nonce
+        case accountAlias
+        case projectDir
+        case mountDir
+        case convId
+        case convTitle
+        case model
+        case phase
+        case briefText
+        case resultPath
+        case mailboxDir
+        case summary
+        case error
+        case protocolFallback
+        case ephemeral
+        case timeoutSec
+        case continueCount
+        case createdAt
+        case updatedAt
+        case finishedAt
+    }
 
     public init(
         taskId: String,
@@ -92,6 +117,7 @@ public struct TaskRecord: Codable, Sendable, Equatable {
         summary: String? = nil,
         error: CastorError? = nil,
         protocolFallback: Bool = false,
+        ephemeral: Bool = false,
         timeoutSec: Double = 900,
         continueCount: Int = 0,
         createdAt: Date = Date(),
@@ -113,11 +139,37 @@ public struct TaskRecord: Codable, Sendable, Equatable {
         self.summary = summary
         self.error = error
         self.protocolFallback = protocolFallback
+        self.ephemeral = ephemeral
         self.timeoutSec = timeoutSec
         self.continueCount = continueCount
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.finishedAt = finishedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        taskId = try c.decode(String.self, forKey: .taskId)
+        nonce = try c.decode(String.self, forKey: .nonce)
+        accountAlias = try c.decode(String.self, forKey: .accountAlias)
+        projectDir = try c.decode(String.self, forKey: .projectDir)
+        mountDir = try c.decode(String.self, forKey: .mountDir)
+        convId = try c.decodeIfPresent(String.self, forKey: .convId)
+        convTitle = try c.decodeIfPresent(String.self, forKey: .convTitle)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        phase = try c.decode(TaskPhase.self, forKey: .phase)
+        briefText = try c.decode(String.self, forKey: .briefText)
+        resultPath = try c.decode(String.self, forKey: .resultPath)
+        mailboxDir = try c.decode(String.self, forKey: .mailboxDir)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        error = try c.decodeIfPresent(CastorError.self, forKey: .error)
+        protocolFallback = try c.decodeIfPresent(Bool.self, forKey: .protocolFallback) ?? false
+        ephemeral = try c.decodeIfPresent(Bool.self, forKey: .ephemeral) ?? false
+        timeoutSec = try c.decode(Double.self, forKey: .timeoutSec)
+        continueCount = try c.decodeIfPresent(Int.self, forKey: .continueCount) ?? 0
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        finishedAt = try c.decodeIfPresent(Date.self, forKey: .finishedAt)
     }
 }
 

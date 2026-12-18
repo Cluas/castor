@@ -3,7 +3,7 @@ import Foundation
 import SQLite3
 
 internal enum SQLiteMigrations {
-    static let currentVersion = 1
+    static let currentVersion = 2
 
     static func migrate(db: OpaquePointer) throws {
         try exec(
@@ -26,6 +26,9 @@ internal enum SQLiteMigrations {
             let lockedVersion = try readCurrentVersion(db: db)
             if lockedVersion < 1 {
                 try applyV1(db: db)
+            }
+            if lockedVersion < 2 {
+                try applyV2(db: db)
             }
             try exec(db: db, sql: "COMMIT;")
         } catch {
@@ -133,6 +136,51 @@ internal enum SQLiteMigrations {
         let stepRc = sqlite3_step(stmt)
         guard stepRc == SQLITE_DONE else {
             throw sqliteError(db: db, context: "insert schema_version v1", code: stepRc)
+        }
+    }
+
+    private static func applyV2(db: OpaquePointer) throws {
+        if !(try columnExists(db: db, table: "tasks", column: "ephemeral")) {
+            try exec(db: db, sql: "ALTER TABLE tasks ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0;")
+        }
+
+        var stmt: OpaquePointer?
+        let rc = sqlite3_prepare_v2(
+            db,
+            "INSERT OR REPLACE INTO schema_version (version, applied_at) VALUES (2, ?);",
+            -1,
+            &stmt,
+            nil
+        )
+        guard rc == SQLITE_OK, let stmt else {
+            throw sqliteError(db: db, context: "prepare insert schema_version v2", code: rc)
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_double(stmt, 1, Date().timeIntervalSince1970)
+        let stepRc = sqlite3_step(stmt)
+        guard stepRc == SQLITE_DONE else {
+            throw sqliteError(db: db, context: "insert schema_version v2", code: stepRc)
+        }
+    }
+
+    private static func columnExists(db: OpaquePointer, table: String, column: String) throws -> Bool {
+        var stmt: OpaquePointer?
+        let rc = sqlite3_prepare_v2(db, "PRAGMA table_info(\(table));", -1, &stmt, nil)
+        guard rc == SQLITE_OK, let stmt else {
+            throw sqliteError(db: db, context: "prepare table_info(\(table))", code: rc)
+        }
+        defer { sqlite3_finalize(stmt) }
+        while true {
+            let stepRc = sqlite3_step(stmt)
+            if stepRc == SQLITE_ROW {
+                if let cStr = sqlite3_column_text(stmt, 1), String(cString: cStr) == column {
+                    return true
+                }
+            } else if stepRc == SQLITE_DONE {
+                return false
+            } else {
+                throw sqliteError(db: db, context: "step table_info(\(table))", code: stepRc)
+            }
         }
     }
 

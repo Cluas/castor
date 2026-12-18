@@ -85,11 +85,11 @@ struct SQLiteStoreTests {
         #expect(journalMode.lowercased() == "wal")
 
         let version = try await store.schemaVersion()
-        #expect(version == 1)
+        #expect(version == 2)
 
         // Re-opening the same DB must be idempotent.
         let reopened = try SQLiteStore(dbPath: dbPath)
-        #expect(try await reopened.schemaVersion() == 1)
+        #expect(try await reopened.schemaVersion() == 2)
     }
 
     @Test("Task CRUD, terminal filtering, and task events round trip")
@@ -534,5 +534,104 @@ struct SQLiteStoreTests {
         // Old retired slot pruned; old idle slot preserved.
         #expect(try await store.loadSlot(accountAlias: "acct", convId: "old-retired") == nil)
         #expect(try await store.loadSlot(accountAlias: "acct", convId: "old-idle") != nil)
+    }
+
+    @Test("Ephemeral field persists and migrates cleanly from v1 SQLite database")
+    func v1ToV2MigrationAndEphemeralRoundTrip() async throws {
+        let (dir, dbURL) = try makeTempDBURL()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Seed a legacy v1 SQLite database without the `ephemeral` column.
+        do {
+            var db: OpaquePointer?
+            #expect(sqlite3_open_v2(dbURL.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK)
+            defer { sqlite3_close_v2(db) }
+            let legacySQL = """
+            CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at REAL NOT NULL);
+            INSERT INTO schema_version (version, applied_at) VALUES (1, 1700000000.0);
+            CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY,
+                nonce TEXT NOT NULL,
+                account_alias TEXT NOT NULL,
+                project_dir TEXT NOT NULL,
+                mount_dir TEXT NOT NULL,
+                conv_id TEXT,
+                conv_title TEXT,
+                model TEXT,
+                phase TEXT NOT NULL,
+                brief_text TEXT NOT NULL,
+                result_path TEXT NOT NULL,
+                mailbox_dir TEXT NOT NULL,
+                summary TEXT,
+                error_json TEXT,
+                protocol_fallback INTEGER NOT NULL DEFAULT 0,
+                timeout_sec REAL NOT NULL,
+                continue_count INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                finished_at REAL
+            );
+            CREATE TABLE slots (
+                account_alias TEXT NOT NULL,
+                conv_id TEXT NOT NULL,
+                mount_dir TEXT NOT NULL,
+                status TEXT NOT NULL,
+                busy_task_id TEXT,
+                turns INTEGER NOT NULL DEFAULT 0,
+                reserved_until REAL,
+                last_outcome TEXT,
+                delete_attempts INTEGER NOT NULL DEFAULT 0,
+                last_used_at REAL NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY (account_alias, conv_id)
+            );
+            CREATE TABLE task_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                ts REAL NOT NULL,
+                event_type TEXT NOT NULL,
+                message TEXT NOT NULL,
+                payload_json TEXT
+            );
+            CREATE TABLE ax_metrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts REAL NOT NULL,
+                op TEXT NOT NULL,
+                duration_ms REAL NOT NULL,
+                ok INTEGER NOT NULL,
+                timed_out INTEGER NOT NULL
+            );
+            INSERT INTO tasks (
+                task_id, nonce, account_alias, project_dir, mount_dir,
+                conv_id, conv_title, model, phase, brief_text,
+                result_path, mailbox_dir, summary, error_json, protocol_fallback,
+                timeout_sec, continue_count, created_at, updated_at, finished_at
+            ) VALUES (
+                'legacy-t1', 'legacy-nonce', 'user1', '/tmp/proj', '/tmp',
+                'c1', NULL, 'Neon', 'done', 'old brief',
+                '/tmp/proj/.castor/tasks/legacy-t1/result.md', '/tmp/proj/.castor/tasks/legacy-t1',
+                'done ok', NULL, 0, 900.0, 0, 1700000000.0, 1700000010.0, 1700000010.0
+            );
+            """
+            #expect(sqlite3_exec(db, legacySQL, nil, nil, nil) == SQLITE_OK)
+        }
+
+        let store = try SQLiteStore(dbPath: dbURL)
+        #expect(try await store.schemaVersion() == 2)
+
+        let migrated = try #require(try await store.loadTask(taskId: "legacy-t1"))
+        #expect(migrated.ephemeral == false)
+        #expect(migrated.summary == "done ok")
+
+        var ephTask = makeTask(id: "new-eph", phase: .running)
+        ephTask.ephemeral = true
+        try await store.saveTask(ephTask)
+
+        let loadedEph = try #require(try await store.loadTask(taskId: "new-eph"))
+        #expect(loadedEph.ephemeral == true)
+        let listed = try await store.listTasks(includeTerminal: false, limit: 10)
+        #expect(listed.first(where: { $0.taskId == "new-eph" })?.ephemeral == true)
     }
 }

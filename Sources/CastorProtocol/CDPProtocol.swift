@@ -322,6 +322,7 @@ public struct TaskSubmitParams: Codable, Sendable, Equatable {
     public var timeoutSec: Double?
     public var convTitle: String?
     public var allowFolderMenu: Bool?
+    public var ephemeral: Bool?
 
     public init(
         dir: String,
@@ -329,7 +330,8 @@ public struct TaskSubmitParams: Codable, Sendable, Equatable {
         model: String? = nil,
         timeoutSec: Double? = nil,
         convTitle: String? = nil,
-        allowFolderMenu: Bool? = nil
+        allowFolderMenu: Bool? = nil,
+        ephemeral: Bool? = nil
     ) {
         self.dir = dir
         self.briefText = briefText
@@ -337,6 +339,7 @@ public struct TaskSubmitParams: Codable, Sendable, Equatable {
         self.timeoutSec = timeoutSec
         self.convTitle = convTitle
         self.allowFolderMenu = allowFolderMenu
+        self.ephemeral = ephemeral
     }
 }
 

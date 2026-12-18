@@ -22,6 +22,7 @@ public enum CLICommand: Sendable, Equatable {
         timeoutSec: Double?,
         background: Bool,
         allowFolderMenu: Bool?,
+        ephemeral: Bool,
         json: Bool
     )
     case followup(
@@ -79,7 +80,7 @@ public enum CLIParser {
 
       run --dir <path> (--brief <text> | --brief-file <file>) [--model <name>]
           [--conv-title <title>] [--timeout <sec> | --timeout-min <min>]
-          [--background] [--allow-folder-menu] [--json]
+          [--background] [--allow-folder-menu] [--ephemeral] [--json]
           Dispatch a new task to Gemini.app via CTP/1.
 
       followup --conv-id <id> --dir <path> --text <text> [--model <name>]
@@ -209,6 +210,7 @@ public enum CLIParser {
         var timeoutSec: Double?
         var background = false
         var allowFolderMenu: Bool?
+        var ephemeral = false
         var json = false
 
         var i = 0
@@ -236,6 +238,8 @@ public enum CLIParser {
                 allowFolderMenu = true
             case "--no-folder-menu":
                 allowFolderMenu = false
+            case "--ephemeral", "--auto-delete":
+                ephemeral = true
             case "--json":
                 json = true
             default:
@@ -270,6 +274,7 @@ public enum CLIParser {
             timeoutSec: timeoutSec,
             background: background,
             allowFolderMenu: allowFolderMenu,
+            ephemeral: ephemeral,
             json: json
         )
     }

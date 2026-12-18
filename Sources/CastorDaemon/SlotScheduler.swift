@@ -147,6 +147,23 @@ public actor SlotScheduler {
         try await store.markSlotStatus(accountAlias: accountAlias, convId: convId, status: status)
     }
 
+    public func retireSlot(
+        accountAlias: String,
+        convId: String,
+        outcome: String,
+        now: Date = Date()
+    ) async throws {
+        guard var slot = try await store.loadSlot(accountAlias: accountAlias, convId: convId) else {
+            return
+        }
+        slot.status = .retired
+        slot.busyTaskId = nil
+        slot.reservedUntil = nil
+        slot.lastOutcome = outcome
+        slot.lastUsedAt = now
+        try await store.upsertSlot(slot)
+    }
+
     public func preferredAndExcludedConvIds(
         accountAlias: String,
         mountDir: String,
@@ -326,31 +343,151 @@ public actor SlotScheduler {
 
         var deletedIds: [String] = []
         var pendingIds: [String] = []
-
-        for var slot in uniqueCandidates {
-            let deleted: Bool
-            do {
-                deleted = try await ax.deleteConv(convId: slot.convId)
-            } catch {
-                deleted = false
-            }
-
-            if deleted {
-                try await store.markSlotStatus(accountAlias: alias, convId: slot.convId, status: .retired)
-                try await store.deleteRetiredSlot(accountAlias: alias, convId: slot.convId)
-                deletedIds.append(slot.convId)
-            } else {
-                slot.status = .retired
-                slot.deleteAttempts += 1
-                try await store.upsertSlot(slot)
-                pendingIds.append(slot.convId)
-            }
-        }
+        let outcome = try await deleteCandidateSlots(uniqueCandidates, accountAlias: alias)
+        deletedIds.append(contentsOf: outcome.deleted)
+        pendingIds.append(contentsOf: outcome.pending)
 
         return PoolPruneResult(
             candidateConvIds: candidateIds,
             deletedConvIds: deletedIds,
             pendingConvIds: pendingIds
         )
+    }
+
+    public func autoPrunePool(
+        keepPerMount: Int,
+        retiredOnly: Bool,
+        maxDeleteAttempts: Int = 5,
+        accountAlias: String? = nil,
+        now: Date = Date()
+    ) async throws -> PoolPruneResult {
+        let effectiveKeep = max(0, keepPerMount)
+        let alias: String
+        if let accountAlias, !accountAlias.isEmpty {
+            alias = accountAlias
+        } else {
+            alias = await activeAccountAlias()
+        }
+
+        let slots = try await store.listSlots(accountAlias: alias)
+        var candidates: [SlotRecord] = []
+        var idleByMount: [String: [SlotRecord]] = [:]
+
+        for slot in slots {
+            switch slot.status {
+            case .retired, .mountMismatch:
+                if maxDeleteAttempts <= 0 || slot.deleteAttempts < maxDeleteAttempts {
+                    candidates.append(slot)
+                }
+            case .idle:
+                if !retiredOnly {
+                    let key = CastorPaths.canonicalPath(slot.mountDir)
+                    idleByMount[key, default: []].append(slot)
+                }
+            case .busy, .needsAttention:
+                continue
+            }
+        }
+
+        if !retiredOnly {
+            for mountKey in idleByMount.keys.sorted() {
+                let group = idleByMount[mountKey] ?? []
+                let sorted = group.sorted { a, b in
+                    let aRes = (a.reservedUntil ?? .distantPast) > now
+                    let bRes = (b.reservedUntil ?? .distantPast) > now
+                    if aRes != bRes { return aRes }
+                    if a.lastUsedAt != b.lastUsedAt { return a.lastUsedAt > b.lastUsedAt }
+                    return a.convId < b.convId
+                }
+                if sorted.count > effectiveKeep {
+                    for slot in sorted.dropFirst(effectiveKeep) {
+                        // Never auto-prune idle slots still within their followup reservation window.
+                        if (slot.reservedUntil ?? .distantPast) <= now {
+                            candidates.append(slot)
+                        }
+                    }
+                }
+            }
+        }
+
+        var seen = Set<String>()
+        let uniqueCandidates = candidates.filter { seen.insert($0.convId).inserted }
+        let candidateIds = uniqueCandidates.map(\.convId)
+
+        // Zero-AX fast path when nothing is eligible for GC.
+        if uniqueCandidates.isEmpty {
+            return PoolPruneResult(candidateConvIds: [], deletedConvIds: [], pendingConvIds: [])
+        }
+
+        let liveSidebar = (try? await ax.sidebarSnapshot()) ?? []
+        let liveProtected = Set(
+            liveSidebar
+                .filter { $0.needsAttention || $0.isBusy }
+                .map(\.convId)
+        )
+
+        var pendingIds: [String] = []
+        var deletable: [SlotRecord] = []
+        for slot in uniqueCandidates {
+            if liveProtected.contains(slot.convId) {
+                if slot.status == .retired {
+                    pendingIds.append(slot.convId)
+                }
+            } else {
+                deletable.append(slot)
+            }
+        }
+
+        let outcome = try await deleteCandidateSlots(deletable, accountAlias: alias)
+        pendingIds.append(contentsOf: outcome.pending)
+
+        return PoolPruneResult(
+            candidateConvIds: candidateIds,
+            deletedConvIds: outcome.deleted,
+            pendingConvIds: pendingIds
+        )
+    }
+
+    private func deleteCandidateSlots(
+        _ candidates: [SlotRecord],
+        accountAlias: String
+    ) async throws -> (deleted: [String], pending: [String]) {
+        var deletedIds: [String] = []
+        var pendingIds: [String] = []
+
+        for var slot in candidates {
+            var deleted = false
+            var skipAttemptPenalty = false
+            do {
+                deleted = try await ax.deleteConv(convId: slot.convId)
+            } catch let err as CastorError {
+                if err.code == .convLost {
+                    // Already gone from Gemini.app sidebar; remove cleanly from pool.
+                    deleted = true
+                } else if err.code == .windowUnavailable, err.details?["skipped_hidden"] == "true" {
+                    // Gemini window hidden/minimized: keep retired without burning retry budget.
+                    skipAttemptPenalty = true
+                }
+            } catch {
+                deleted = false
+            }
+
+            if deleted {
+                try await store.markSlotStatus(accountAlias: accountAlias, convId: slot.convId, status: .retired)
+                try await store.deleteRetiredSlot(accountAlias: accountAlias, convId: slot.convId)
+                deletedIds.append(slot.convId)
+            } else {
+                slot.status = .retired
+                slot.busyTaskId = nil
+                slot.reservedUntil = nil
+                if !skipAttemptPenalty {
+                    slot.deleteAttempts += 1
+                }
+                try await store.upsertSlot(slot)
+                pendingIds.append(slot.convId)
+            }
+        }
+
+        return (deletedIds, pendingIds)
     }
 }
