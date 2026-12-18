@@ -38,6 +38,9 @@ public final class OnboardingViewModel: ObservableObject {
     public let isAdHocSigned: Bool
     public let bundleIdentifier: String
 
+    public var onOpenSettingsRequested: (() -> Void)?
+    public var onAccessibilityGranted: (() -> Void)?
+
     private var tccPollTimer: Timer?
     private var appActiveObserver: NSObjectProtocol?
     private var tccDistributedObserver: NSObjectProtocol?
@@ -109,12 +112,16 @@ public final class OnboardingViewModel: ObservableObject {
 
     public func updateTCCStatus() {
         let nowTrusted = AXIsProcessTrusted()
+        let wasTrusted = tccTrusted
         if nowTrusted != tccTrusted {
             tccTrusted = nowTrusted
         }
         if nowTrusted {
             tccResetMessage = nil
             tccResetFailed = false
+            if !wasTrusted {
+                onAccessibilityGranted?()
+            }
         }
     }
 
@@ -211,6 +218,7 @@ public final class OnboardingViewModel: ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+        onOpenSettingsRequested?()
     }
 
     public func resetStaleTCCEntry() {

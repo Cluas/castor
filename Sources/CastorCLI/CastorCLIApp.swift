@@ -500,12 +500,16 @@ enum CastorCLIApp {
         if let first = args.first, first == "onboard" || first == "setup-gui" {
             do {
                 let cmd = try CLIParser.parse(args)
-                if case .onboard(let step, let noOpenSettings, let snapshotPath) = cmd {
+                if case .onboard(let step, let noOpenSettings, let snapshotPath, let hud) = cmd {
                     let zeroBasedStep = max(0, (step ?? 1) - 1)
                     if let snapshotPath {
                         let outURL = URL(fileURLWithPath: CastorPaths.canonicalPath(snapshotPath), isDirectory: false)
                         try MainActor.assumeIsolated {
-                            try CastorOnboardingApp.renderSnapshot(to: outURL, step: zeroBasedStep)
+                            if hud {
+                                try CastorOnboardingApp.renderFloatingHUDSnapshot(to: outURL)
+                            } else {
+                                try CastorOnboardingApp.renderSnapshot(to: outURL, step: zeroBasedStep)
+                            }
                         }
                         print(outURL.path)
                         Darwin.exit(0)

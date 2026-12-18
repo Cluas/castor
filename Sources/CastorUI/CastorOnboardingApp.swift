@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 public enum CastorOnboardingApp {
     private static var windowDelegate: OnboardingWindowDelegate?
+    private static var floatingDragController: FloatingAccessibilityDragController?
 
     public static func run(initialStep: Int = 0, autoOpenSettings: Bool = true) {
         let app = NSApplication.shared
@@ -23,7 +24,7 @@ public enum CastorOnboardingApp {
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
+        window.isMovableByWindowBackground = false
         window.appearance = NSAppearance(named: .darkAqua)
         window.backgroundColor = NSColor(red: 0.035, green: 0.05, blue: 0.11, alpha: 1.0)
         window.isReleasedWhenClosed = false
@@ -38,12 +39,26 @@ public enum CastorOnboardingApp {
             window.center()
         }
 
-        let delegate = OnboardingWindowDelegate(viewModel: viewModel)
+        let controller = FloatingAccessibilityDragController(viewModel: viewModel, mainWindow: window)
+        floatingDragController = controller
+
+        viewModel.onOpenSettingsRequested = { [weak controller] in
+            controller?.resetDismissalAndShow()
+        }
+        viewModel.onAccessibilityGranted = { [weak controller] in
+            controller?.handleAccessibilityGranted()
+        }
+
+        let delegate = OnboardingWindowDelegate(viewModel: viewModel, floatingDragController: controller)
         window.delegate = delegate
         windowDelegate = delegate
 
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
+
+        if initialStep == 0 && !viewModel.tccTrusted {
+            controller.start()
+        }
 
         if autoOpenSettings && initialStep == 0 && !AXIsProcessTrusted() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
@@ -61,6 +76,23 @@ public enum CastorOnboardingApp {
         let viewModel = OnboardingViewModel(initialStep: step, isSnapshot: true)
         let view = OnboardingView(viewModel: viewModel)
             .preferredColorScheme(.dark)
+        try writePNG(of: view, to: outputURL)
+    }
+
+    public static func renderFloatingHUDSnapshot(to outputURL: URL) throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        let viewModel = OnboardingViewModel(initialStep: 0, isSnapshot: true)
+        let hud = FloatingAccessibilityDragHUDView(
+            appURL: viewModel.appBundleURL,
+            state: FloatingHUDState(),
+            isSnapshot: true
+        )
+        try writePNG(of: hud, to: outputURL)
+    }
+
+    private static func writePNG<V: View>(of view: V, to outputURL: URL) throws {
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2.0
 
@@ -68,7 +100,7 @@ public enum CastorOnboardingApp {
             throw NSError(
                 domain: "CastorUI",
                 code: 1,
-                userInfo: [NSLocalizedDescriptionKey: "Failed to render OnboardingView snapshot"]
+                userInfo: [NSLocalizedDescriptionKey: "Failed to render snapshot"]
             )
         }
 
@@ -92,12 +124,15 @@ public enum CastorOnboardingApp {
 @MainActor
 private final class OnboardingWindowDelegate: NSObject, NSWindowDelegate {
     private let viewModel: OnboardingViewModel
+    private weak var floatingDragController: FloatingAccessibilityDragController?
 
-    init(viewModel: OnboardingViewModel) {
+    init(viewModel: OnboardingViewModel, floatingDragController: FloatingAccessibilityDragController?) {
         self.viewModel = viewModel
+        self.floatingDragController = floatingDragController
     }
 
     func windowWillClose(_ notification: Notification) {
+        floatingDragController?.stop()
         viewModel.stopPolling()
         NSApp.terminate(nil)
     }

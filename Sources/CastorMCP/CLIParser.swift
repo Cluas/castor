@@ -46,7 +46,7 @@ public enum CLICommand: Sendable, Equatable {
     case uninstallDaemon(dryRun: Bool)
     case setupAgent(agent: AgentTarget, binaryPath: String?, dryRun: Bool)
     case doctor(dryRun: Bool, json: Bool)
-    case onboard(step: Int?, noOpenSettings: Bool, snapshotPath: String?)
+    case onboard(step: Int?, noOpenSettings: Bool, snapshotPath: String?, hud: Bool = false)
 }
 
 public enum CLIParseError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -122,7 +122,7 @@ public enum CLIParser {
       doctor [--dry-run] [--json]
           Check daemon health, TCC accessibility trust, Gemini.app, and socket permissions.
 
-      onboard [--step <1|2>] [--no-open-settings] [--snapshot <path>]
+      onboard [--step <1|2>] [--no-open-settings] [--snapshot <path>] [--hud]
           Launch the interactive Castor setup window (drag-to-Accessibility & agent setup).
     """
 
@@ -652,6 +652,7 @@ public enum CLIParser {
         var step: Int?
         var noOpenSettings = false
         var snapshotPath: String?
+        var hud = false
         var i = 0
         while i < args.count {
             switch args[i] {
@@ -666,12 +667,14 @@ public enum CLIParser {
                 noOpenSettings = true
             case "--snapshot":
                 snapshotPath = try nextValue(args, index: &i, flag: "--snapshot")
+            case "--hud":
+                hud = true
             default:
                 throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for onboard")
             }
             i += 1
         }
-        return .onboard(step: step, noOpenSettings: noOpenSettings, snapshotPath: snapshotPath)
+        return .onboard(step: step, noOpenSettings: noOpenSettings, snapshotPath: snapshotPath, hud: hud)
     }
 
     // MARK: - Primitive Helpers

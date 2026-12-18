@@ -731,9 +731,11 @@ struct CLISetupTests {
         #expect(try CLIParser.parse(["doctor", "--dry-run", "--json"]) == .doctor(dryRun: true, json: true))
         #expect(try CLIParser.parse(["-psn_0_123456"]) == .help)
         #expect(try CLIParser.parse(["onboard", "--step", "2", "--no-open-settings"]) ==
-            .onboard(step: 2, noOpenSettings: true, snapshotPath: nil))
+            .onboard(step: 2, noOpenSettings: true, snapshotPath: nil, hud: false))
         #expect(try CLIParser.parse(["setup-gui", "--snapshot", "/tmp/snap.png"]) ==
-            .onboard(step: nil, noOpenSettings: false, snapshotPath: "/tmp/snap.png"))
+            .onboard(step: nil, noOpenSettings: false, snapshotPath: "/tmp/snap.png", hud: false))
+        #expect(try CLIParser.parse(["onboard", "--hud", "--snapshot", "/tmp/hud.png"]) ==
+            .onboard(step: nil, noOpenSettings: false, snapshotPath: "/tmp/hud.png", hud: true))
 
         #expect(throws: CLIParseError.self) {
             _ = try CLIParser.parse(["onboard", "--step", "3"])

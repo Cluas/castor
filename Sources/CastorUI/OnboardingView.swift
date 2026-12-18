@@ -414,6 +414,7 @@ public struct OnboardingView: View {
                                 .fill(CastorPalette.cyanGlow.opacity(viewModel.isDraggingApp ? 0.34 : breath * 0.34))
                                 .frame(width: 112, height: 112)
                                 .blur(radius: 18)
+                                .allowsHitTesting(false)
 
                             RoundedRectangle(cornerRadius: 24, style: .continuous)
                                 .strokeBorder(
@@ -421,6 +422,7 @@ public struct OnboardingView: View {
                                     lineWidth: 1
                                 )
                                 .frame(width: 96, height: 96)
+                                .allowsHitTesting(false)
 
                             if viewModel.isSnapshot {
                                 Image(nsImage: CastorIconLoader.loadNSImage(preferredFileURL: viewModel.appBundleURL))
@@ -433,7 +435,7 @@ public struct OnboardingView: View {
                                     size: 86,
                                     isDragging: $viewModel.isDraggingApp
                                 )
-                                .frame(width: 86, height: 86)
+                                .frame(width: 96, height: 96)
                             }
                         }
 

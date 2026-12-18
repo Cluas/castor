@@ -71,8 +71,12 @@ public struct DraggableAppIconView: NSViewRepresentable {
     }
 
     public func updateNSView(_ nsView: DraggableAppNSView, context: Context) {
-        nsView.appURL = appURL
-        nsView.iconSize = size
+        if nsView.appURL != appURL {
+            nsView.appURL = appURL
+        }
+        if nsView.iconSize != size {
+            nsView.iconSize = size
+        }
         nsView.onDraggingChanged = { dragging in
             DispatchQueue.main.async {
                 isDragging = dragging
@@ -105,8 +109,26 @@ public final class DraggableAppNSView: NSView, NSDraggingSource {
         fatalError("init(coder:) has not been implemented")
     }
 
+    public override var mouseDownCanMoveWindow: Bool {
+        false
+    }
+
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
     public override var intrinsicContentSize: NSSize {
         NSSize(width: iconSize, height: iconSize)
+    }
+
+    private var iconDrawRect: NSRect {
+        let side = min(iconSize, bounds.width, bounds.height)
+        return NSRect(
+            x: (bounds.width - side) * 0.5,
+            y: (bounds.height - side) * 0.5,
+            width: side,
+            height: side
+        )
     }
 
     public override func resetCursorRects() {
@@ -116,7 +138,7 @@ public final class DraggableAppNSView: NSView, NSDraggingSource {
     public override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         iconImage.draw(
-            in: bounds,
+            in: iconDrawRect,
             from: .zero,
             operation: .sourceOver,
             fraction: isDraggingNow ? 0.68 : 1.0
@@ -133,18 +155,19 @@ public final class DraggableAppNSView: NSView, NSDraggingSource {
         let distance = hypot(current.x - start.x, current.y - start.y)
         guard distance >= 3.0 else { return }
 
-        let dragImage = NSImage(size: NSSize(width: iconSize, height: iconSize))
+        let targetRect = iconDrawRect
+        let dragImage = NSImage(size: targetRect.size)
         dragImage.lockFocus()
         iconImage.draw(
-            in: NSRect(x: 0, y: 0, width: iconSize, height: iconSize),
+            in: NSRect(origin: .zero, size: targetRect.size),
             from: .zero,
             operation: .sourceOver,
             fraction: 0.92
         )
         dragImage.unlockFocus()
 
-        let draggingItem = NSDraggingItem(pasteboardWriter: appURL as NSURL)
-        draggingItem.setDraggingFrame(bounds, contents: dragImage)
+        let draggingItem = NSDraggingItem(pasteboardWriter: appURL.standardizedFileURL as NSURL)
+        draggingItem.setDraggingFrame(targetRect, contents: dragImage)
 
         isDraggingNow = true
         onDraggingChanged?(true)
@@ -164,7 +187,7 @@ public final class DraggableAppNSView: NSView, NSDraggingSource {
     ) -> NSDragOperation {
         switch context {
         case .outsideApplication:
-            return .copy
+            return [.copy, .link, .generic]
         case .withinApplication:
             return .copy
         @unknown default:
