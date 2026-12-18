@@ -400,10 +400,10 @@ public actor SQLiteStore: CastorStoring {
         taskId: String,
         now: Date
     ) async throws -> SlotRecord? {
-        let db = try requireDB()
         let nowEpoch = now.timeIntervalSince1970
 
-        return try withImmediateTransaction(db: db) {
+        return try withImmediateTransaction {
+            let db = try requireDB()
             let selectSQL = """
             SELECT
                 account_alias, conv_id, mount_dir, status, busy_task_id,
@@ -476,10 +476,10 @@ public actor SQLiteStore: CastorStoring {
         taskId: String,
         now: Date
     ) async throws -> SlotRecord? {
-        let db = try requireDB()
         let nowEpoch = now.timeIntervalSince1970
 
-        return try withImmediateTransaction(db: db) {
+        return try withImmediateTransaction {
+            let db = try requireDB()
             guard var slot = try loadSlotSync(db: db, accountAlias: accountAlias, convId: convId) else {
                 return nil
             }
@@ -548,13 +548,13 @@ public actor SQLiteStore: CastorStoring {
         reserveDurationSec: TimeInterval,
         now: Date
     ) async throws {
-        let db = try requireDB()
         let nowEpoch = now.timeIntervalSince1970
         let reservedUntilEpoch: Double? = reserveDurationSec > 0
             ? now.addingTimeInterval(reserveDurationSec).timeIntervalSince1970
             : nil
 
-        try withImmediateTransaction(db: db) {
+        try withImmediateTransaction {
+            let db = try requireDB()
             let sql = """
             UPDATE slots
             SET status = 'idle',
@@ -627,8 +627,8 @@ public actor SQLiteStore: CastorStoring {
     // MARK: - Daemon Recovery & Pool Maintenance Helpers
 
     public func resetAllBusySlotsToIdle() async throws {
-        let db = try requireDB()
-        try withImmediateTransaction(db: db) {
+        try withImmediateTransaction {
+            let db = try requireDB()
             try SQLiteMigrations.exec(
                 db: db,
                 sql: "UPDATE slots SET status = 'idle', busy_task_id = NULL WHERE status = 'busy';"
@@ -746,10 +746,10 @@ public actor SQLiteStore: CastorStoring {
     }
 
     public func pruneOldRecords(olderThan: Date) async throws {
-        let db = try requireDB()
         let cutoff = olderThan.timeIntervalSince1970
 
-        try withImmediateTransaction(db: db) {
+        try withImmediateTransaction {
+            let db = try requireDB()
             // 1. Delete events belonging to terminal tasks being pruned, or older than cutoff.
             let deleteEventsSQL = """
             DELETE FROM task_events
@@ -814,14 +814,15 @@ public actor SQLiteStore: CastorStoring {
         return db
     }
 
-    private func withImmediateTransaction<T>(db: OpaquePointer, _ body: () throws -> T) throws -> T {
-        try SQLiteMigrations.exec(db: db, sql: "BEGIN IMMEDIATE;")
+    private func withImmediateTransaction<T>(_ body: () throws -> T) throws -> T {
+        let txDb = try requireDB()
+        try SQLiteMigrations.exec(db: txDb, sql: "BEGIN IMMEDIATE;")
         do {
             let result = try body()
-            try SQLiteMigrations.exec(db: db, sql: "COMMIT;")
+            try SQLiteMigrations.exec(db: txDb, sql: "COMMIT;")
             return result
         } catch {
-            try? SQLiteMigrations.exec(db: db, sql: "ROLLBACK;")
+            try? SQLiteMigrations.exec(db: txDb, sql: "ROLLBACK;")
             throw error
         }
     }
