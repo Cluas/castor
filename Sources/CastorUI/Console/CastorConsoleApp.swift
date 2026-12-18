@@ -276,18 +276,18 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         if let button = item.button {
             button.image = Self.makeMenuBarIconImage(preferredFileURL: store.onboardingViewModel.appBundleURL)
             button.imagePosition = .imageLeading
-            button.toolTip = "Castor — Gemini Task Control Plane"
+            button.toolTip = "Castor — Background Tasks for Gemini"
         }
 
         let menu = NSMenu()
-        let summaryItem = NSMenuItem(title: "Daemon: checking…", action: nil, keyEquivalent: "")
+        let summaryItem = NSMenuItem(title: "Service: checking…", action: nil, keyEquivalent: "")
         summaryItem.isEnabled = false
         menu.addItem(summaryItem)
         self.statusSummaryItem = summaryItem
 
         menu.addItem(NSMenuItem.separator())
 
-        let openItem = NSMenuItem(title: "Open Castor Console", action: #selector(menuOpenConsole(_:)), keyEquivalent: "")
+        let openItem = NSMenuItem(title: "Open Castor", action: #selector(menuOpenConsole(_:)), keyEquivalent: "")
         openItem.target = self
         menu.addItem(openItem)
 
@@ -297,11 +297,11 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
 
         menu.addItem(NSMenuItem.separator())
 
-        let geminiItem = NSMenuItem(title: "Open Gemini.app", action: #selector(menuOpenGemini(_:)), keyEquivalent: "")
+        let geminiItem = NSMenuItem(title: "Open Gemini", action: #selector(menuOpenGemini(_:)), keyEquivalent: "")
         geminiItem.target = self
         menu.addItem(geminiItem)
 
-        let restartDaemonItem = NSMenuItem(title: "Restart Daemon", action: #selector(menuRestartDaemon(_:)), keyEquivalent: "")
+        let restartDaemonItem = NSMenuItem(title: "Restart Service", action: #selector(menuRestartDaemon(_:)), keyEquivalent: "")
         restartDaemonItem.target = self
         menu.addItem(restartDaemonItem)
 
@@ -311,7 +311,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: "Quit Castor UI", action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Castor", action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -329,9 +329,9 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             button.title = activeCount > 0 ? " \(activeCount)" : ""
         }
 
-        let daemonText = daemonOnline ? "Online" : "Offline"
-        let tccText = tccTrusted ? "TCC OK" : "TCC Needed"
-        statusSummaryItem?.title = "Daemon: \(daemonText) · \(tccText) · \(activeCount) Active"
+        let daemonText = daemonOnline ? "Running" : "Stopped"
+        let tccText = tccTrusted ? "Ready" : "Permission Needed"
+        statusSummaryItem?.title = "Service: \(daemonText) · \(tccText) · \(activeCount) Active"
     }
 
     private static func makeMenuBarIconImage(preferredFileURL: URL?) -> NSImage {
@@ -355,9 +355,9 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         let appMenuItem = NSMenuItem()
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Open Castor Console", action: #selector(menuOpenConsole(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "Open Castor", action: #selector(menuOpenConsole(_:)), keyEquivalent: "")
         appMenu.addItem(NSMenuItem.separator())
-        let quitItem = NSMenuItem(title: "Quit Castor UI", action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "Quit Castor", action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
         quitItem.target = self
         appMenu.addItem(quitItem)
         appMenuItem.submenu = appMenu

@@ -191,6 +191,9 @@ actor MockAXDriver: AXDriving {
     var deleteFailConvIds: Set<String> = []
     var deleteBehavior: (@Sendable (String) async throws -> Bool)?
     var currentModel: String? = "Neon"
+    var availableModels: [String] = ["Pro", "Thinking", "Fast"]
+    var listModelsError: Error? = nil
+    var listModelsCallCount: Int = 0
     var onContinueHook: (@Sendable (ContinueCall) -> AXContinueResult)?
 
     init(connectedFolders: [String] = [], activeUserAlias: String = "tester") {
@@ -207,6 +210,14 @@ actor MockAXDriver: AXDriving {
             activeUserAlias: activeUserAlias,
             connectedFolders: canonicalFolders
         )
+    }
+
+    func setAvailableModels(_ models: [String], current: String? = nil, error: Error? = nil) {
+        self.availableModels = models
+        if let current {
+            self.currentModel = current
+        }
+        self.listModelsError = error
     }
 
     func setSystemState(_ newState: AXSystemState) {
@@ -479,6 +490,14 @@ actor MockAXDriver: AXDriving {
 
     func readModel() async throws -> String? {
         currentModel
+    }
+
+    func listModels() async throws -> AXModelsResult {
+        listModelsCallCount += 1
+        if let listModelsError {
+            throw listModelsError
+        }
+        return AXModelsResult(models: availableModels, currentModel: currentModel)
     }
 
     func restartGeminiApp() async throws {

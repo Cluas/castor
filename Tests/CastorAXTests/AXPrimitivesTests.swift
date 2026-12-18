@@ -125,6 +125,8 @@ struct AXPrimitivesTests {
     func miscPureMatchers() {
         #expect(AXPrimitives.parseModelName(candidates: ["Pro，选择模型"]) == "Pro")
         #expect(AXPrimitives.parseModelName(candidates: ["", "Thinking, Select model"]) == "Thinking")
+        #expect(AXPrimitives.parseModelName(candidates: ["Neon, Choose model"]) == "Neon")
+        #expect(AXPrimitives.parseModelName(candidates: ["Pro，Choose model"]) == "Pro")
         #expect(AXPrimitives.modelMatches("Gemini 2.5 Pro", target: "pro"))
         #expect(!AXPrimitives.modelMatches("Flash", target: "Pro"))
 

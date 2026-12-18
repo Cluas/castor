@@ -475,6 +475,19 @@ public final actor GeminiAXDriver: AXDriving {
         }
     }
 
+    public func listModels() async throws -> AXModelsResult {
+        try await runAX(priority: .high) {
+            try Self.requireTCC()
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
+            guard AXPrimitives.getMainWindow(axApp) != nil else {
+                throw Self.windowUnavailableError("未能读取 Gemini 主窗口，无法获取模型列表")
+            }
+            let result = AXPrimitives.listAvailableModels(axApp)
+            return AXModelsResult(models: result.models, currentModel: result.currentModel)
+        }
+    }
+
     // MARK: - AXDriving (LOW Priority)
 
     public func dispatch(

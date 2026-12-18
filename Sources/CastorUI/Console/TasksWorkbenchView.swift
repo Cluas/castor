@@ -91,7 +91,7 @@ public struct TasksWorkbenchView: View {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 11))
                         .foregroundStyle(ConsolePalette.textMuted)
-                    TextField("Search brief, task id, or folder", text: $store.searchQuery)
+                    TextField("Search tasks or folders", text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .foregroundStyle(ConsolePalette.textPrimary)
@@ -130,15 +130,15 @@ public struct TasksWorkbenchView: View {
                     Image(systemName: "tray")
                         .font(.system(size: 26))
                         .foregroundStyle(ConsolePalette.textMuted)
-                    Text(store.tasks.isEmpty ? "No tasks dispatched yet" : "No matching tasks")
+                    Text(store.tasks.isEmpty ? "No tasks yet" : "No matching tasks")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ConsolePalette.textSecondary)
-                    Text("Click + New Task to run a Gemini worker in any connected workspace.")
+                    Text("Click + New Task to run Gemini in the background for any connected folder.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(ConsolePalette.textMuted)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24)
-                    ConsoleActionButton("Dispatch First Task", icon: "plus", style: .primary, compact: true) {
+                    ConsoleActionButton("New Task", icon: "plus", style: .primary, compact: true) {
                         store.openNewTaskComposer()
                     }
                     Spacer()
@@ -159,9 +159,17 @@ public struct TasksWorkbenchView: View {
     private func taskRow(_ task: TaskRecord) -> some View {
         let selected = store.selectedTaskId == task.taskId
         let tint = task.phase.badgeColor
-        let titleText = (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? task.convTitle!
-            : task.briefText
+        let titleText = ConsoleDisplayFormatter.cleanTitle(
+            (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? task.convTitle!
+                : task.briefText
+        )
+        let previewText: String = {
+            if let summary = task.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                return summary
+            }
+            return task.briefText
+        }()
 
         return Button {
             store.selectTask(task.taskId)
@@ -185,9 +193,7 @@ public struct TasksWorkbenchView: View {
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
 
-                Text(task.briefText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(ConsolePalette.textSecondary)
+                ConsoleInlineMarkdown.text(previewText, baseSize: 11, baseColor: ConsolePalette.textSecondary)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
@@ -200,8 +206,8 @@ public struct TasksWorkbenchView: View {
                         .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.10)))
 
                     if task.ephemeral {
-                        Text("ephemeral")
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        Text("Auto-clean")
+                            .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(ConsolePalette.textMuted)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
@@ -257,10 +263,10 @@ public struct TasksWorkbenchView: View {
                 Image(systemName: "sparkles.rectangle.stack")
                     .font(.system(size: 34))
                     .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.75))
-                Text("Select a task to inspect output & events")
+                Text("Select a task to view results")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textPrimary)
-                Text("Or launch a new task directly from Castor Console.")
+                Text("Or start a new task directly from Castor.")
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.textMuted)
                 ConsoleActionButton("New Task", icon: "plus", style: .primary) {
@@ -273,42 +279,27 @@ public struct TasksWorkbenchView: View {
     }
 
     private func detailHeader(_ task: TaskRecord) -> some View {
-        let headline = (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-            ? task.convTitle!
-            : task.briefText
-        let eventsCount = store.selectedTaskDetail?.events.count ?? 0
+        let headline = ConsoleDisplayFormatter.cleanTitle(
+            (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+                ? task.convTitle!
+                : task.briefText
+        )
+        let mappedEvents = (store.selectedTaskDetail?.events ?? []).map(ConsoleDisplayFormatter.friendlyEvent)
+        let visibleEventsCount = store.showTechnicalTimeline
+            ? mappedEvents.count
+            : mappedEvents.filter { !$0.isInternal }.count
 
         return VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         ConsolePhaseBadge(phase: task.phase)
 
-                        Button {
-                            store.copyText(task.taskId, label: "taskId")
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(task.taskId)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Image(systemName: store.copiedTextFeedback == "taskId" ? "checkmark" : "doc.on.doc")
-                                    .font(.system(size: 9))
-                            }
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(ConsolePalette.textSecondary)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.06)))
-                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Copy task ID")
-
                         if task.ephemeral {
-                            Text("ephemeral")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            Text("Auto-clean")
+                                .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.9))
-                                .padding(.horizontal, 7)
+                                .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.11)))
                         }
@@ -340,11 +331,11 @@ public struct TasksWorkbenchView: View {
                             style: .glass,
                             compact: true
                         ) {
-                            store.copyText(text, label: "output")
+                            store.copyText(ConsoleDisplayFormatter.cleanMarkdownResult(text), label: "output")
                         }
                     }
 
-                    ConsoleActionButton("Result File", icon: "folder", style: .glass, compact: true) {
+                    ConsoleActionButton("Open File", icon: "folder", style: .glass, compact: true) {
                         store.revealPath(task.resultPath)
                     }
                 }
@@ -358,12 +349,12 @@ public struct TasksWorkbenchView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
 
-                if let convId = task.convId {
-                    Label(convId, systemImage: "bubble.left.and.bubble.right.fill")
-                        .font(.system(size: 11, design: .monospaced))
+                if let modelName = ConsoleDisplayFormatter.cleanModelName(task.model) {
+                    Label(modelName, systemImage: "sparkles")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(ConsolePalette.textMuted)
                         .lineLimit(1)
-                        .truncationMode(.middle)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Label(ConsoleDurationFormatter.elapsed(from: task.createdAt, to: task.finishedAt), systemImage: "clock")
@@ -372,11 +363,31 @@ public struct TasksWorkbenchView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
 
+                Button {
+                    store.copyText(task.taskId, label: "taskId")
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(ConsoleDisplayFormatter.shortTaskLabel(task.taskId))
+                            .lineLimit(1)
+                        Image(systemName: store.copiedTextFeedback == "taskId" ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9))
+                    }
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(ConsolePalette.textMuted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.05)))
+                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .buttonStyle(.plain)
+                .help("Copy task ID (\(task.taskId))")
+
                 Spacer(minLength: 6)
 
                 HStack(spacing: 4) {
-                    detailTabButton(.output, title: "Output")
-                    detailTabButton(.timeline, title: "Timeline (\(eventsCount))")
+                    detailTabButton(.output, title: "Result")
+                    detailTabButton(.timeline, title: "Activity (\(visibleEventsCount))")
                 }
                 .padding(3)
                 .background(
@@ -430,7 +441,7 @@ public struct TasksWorkbenchView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 7) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                            Text("Error [\(err.code.rawValue)]")
+                            Text(ConsoleDisplayFormatter.friendlyErrorTitle(err.code))
                                 .font(.system(size: 12.5, weight: .bold))
                         }
                         .foregroundStyle(ConsolePalette.coral)
@@ -441,7 +452,7 @@ public struct TasksWorkbenchView: View {
                             .textSelection(.enabled)
 
                         if let rem = err.remediation, !rem.isEmpty {
-                            Text("Remediation: \(rem)")
+                            Text("Tip: \(rem)")
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(ConsolePalette.amber)
                                 .textSelection(.enabled)
@@ -462,9 +473,8 @@ public struct TasksWorkbenchView: View {
                             .font(.system(size: 12))
                             .foregroundStyle(ConsolePalette.cyanGlow)
                             .padding(.top, 2)
-                        Text(summary)
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(ConsolePalette.textPrimary)
+                        ConsoleInlineMarkdown.text(summary, baseSize: 12.5, baseWeight: .medium, baseColor: ConsolePalette.textPrimary)
+                            .lineSpacing(3)
                             .textSelection(.enabled)
                     }
                     .padding(12)
@@ -478,16 +488,73 @@ public struct TasksWorkbenchView: View {
 
                 if let resultText = store.selectedTaskDetail?.resultText,
                    !resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("WORKER OUTPUT")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .tracking(0.8)
-                            .foregroundStyle(ConsolePalette.textMuted)
-                        Text(resultText)
-                            .font(.system(size: 12.5, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.90))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    let cleanMarkdown = ConsoleDisplayFormatter.cleanMarkdownResult(resultText)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Response")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(ConsolePalette.textSecondary)
+
+                            Spacer()
+
+                            HStack(spacing: 3) {
+                                Button {
+                                    store.showRawOutput = false
+                                } label: {
+                                    Text("Formatted")
+                                        .font(.system(size: 10, weight: !store.showRawOutput ? .semibold : .medium))
+                                        .foregroundStyle(!store.showRawOutput ? .white : ConsolePalette.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(!store.showRawOutput ? ConsolePalette.cyanGlow.opacity(0.22) : Color.white.opacity(0.001))
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    store.showRawOutput = true
+                                } label: {
+                                    Text("Raw")
+                                        .font(.system(size: 10, weight: store.showRawOutput ? .semibold : .medium))
+                                        .foregroundStyle(store.showRawOutput ? .white : ConsolePalette.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                                .fill(store.showRawOutput ? ConsolePalette.cyanGlow.opacity(0.22) : Color.white.opacity(0.001))
+                                        )
+                                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
+                                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .buttonStyle(.plain)
+                            }
+                            .padding(2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color.black.opacity(0.30))
+                                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                            )
+                        }
+
+                        if store.showRawOutput {
+                            Text(resultText)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.90))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            ConsoleMarkdownView(
+                                markdown: cleanMarkdown,
+                                onCopyCode: { code in
+                                    store.copyText(code, label: "code")
+                                    store.showToast("Code snippet copied")
+                                }
+                            )
+                        }
                     }
                     .padding(14)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -500,7 +567,7 @@ public struct TasksWorkbenchView: View {
                     HStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Worker is executing in Gemini.app (\(task.phase.displayLabel))… Live updates stream automatically.")
+                        Text("Gemini is working (\(task.phase.displayLabel.lowercased()))… Results appear here automatically.")
                             .font(.system(size: 12))
                             .foregroundStyle(ConsolePalette.textSecondary)
                     }
@@ -512,26 +579,25 @@ public struct TasksWorkbenchView: View {
                             .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
                     )
                 } else {
-                    Text("No markdown result file recorded for this task.")
+                    Text("No detailed response was saved for this task.")
                         .font(.system(size: 12))
                         .foregroundStyle(ConsolePalette.textMuted)
                         .padding(14)
                 }
 
-                // Dispatched brief callout (collapsible when long so output stays front-and-center)
+                // Task prompt callout (collapsible when long so result stays front-and-center)
                 VStack(alignment: .leading, spacing: 6) {
                     if isLongBrief {
                         Button {
                             store.isBriefExpanded.toggle()
                         } label: {
                             HStack {
-                                Text("DISPATCHED BRIEF")
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .tracking(0.8)
-                                    .foregroundStyle(ConsolePalette.textMuted)
+                                Text("Prompt")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(ConsolePalette.textSecondary)
                                 Spacer()
                                 HStack(spacing: 4) {
-                                    Text(store.isBriefExpanded ? "Collapse" : "Expand")
+                                    Text(store.isBriefExpanded ? "Collapse" : "Show full prompt")
                                     Image(systemName: store.isBriefExpanded ? "chevron.up" : "chevron.down")
                                         .font(.system(size: 9))
                                 }
@@ -541,19 +607,28 @@ public struct TasksWorkbenchView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                         }
+                        .contentShape(Rectangle())
                         .buttonStyle(.plain)
                     } else {
-                        Text("DISPATCHED BRIEF")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .tracking(0.8)
-                            .foregroundStyle(ConsolePalette.textMuted)
+                        Text("Prompt")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(ConsolePalette.textSecondary)
                     }
 
-                    Text(task.briefText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(ConsolePalette.textSecondary)
-                        .lineLimit((isLongBrief && !store.isBriefExpanded) ? 3 : nil)
-                        .textSelection(.enabled)
+                    if isLongBrief && !store.isBriefExpanded {
+                        ConsoleInlineMarkdown.text(task.briefText, baseSize: 12, baseColor: ConsolePalette.textSecondary)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                    } else {
+                        ConsoleMarkdownView(
+                            markdown: task.briefText,
+                            compact: true,
+                            onCopyCode: { code in
+                                store.copyText(code, label: "code")
+                                store.showToast("Code snippet copied")
+                            }
+                        )
+                    }
                 }
                 .padding(13)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -568,11 +643,14 @@ public struct TasksWorkbenchView: View {
     }
 
     private var timelineBody: some View {
-        let events = store.selectedTaskDetail?.events ?? []
+        let allMapped = (store.selectedTaskDetail?.events ?? []).map(ConsoleDisplayFormatter.friendlyEvent)
+        let hiddenCount = allMapped.filter { $0.isInternal }.count
+        let visibleEvents = store.showTechnicalTimeline ? allMapped : allMapped.filter { !$0.isInternal }
+
         return ScrollView {
-            if events.isEmpty {
+            if visibleEvents.isEmpty && hiddenCount == 0 {
                 VStack(spacing: 8) {
-                    Text("No timeline events recorded yet")
+                    Text("No activity recorded yet")
                         .font(.system(size: 12.5))
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
@@ -580,19 +658,19 @@ public struct TasksWorkbenchView: View {
                 .padding(30)
             } else {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(events.enumerated()), id: \.offset) { _, event in
+                    ForEach(Array(visibleEvents.enumerated()), id: \.offset) { _, event in
                         HStack(alignment: .top, spacing: 12) {
                             Text(ConsoleDurationFormatter.shortTime(event.ts))
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(ConsolePalette.textMuted)
                                 .frame(width: 62, alignment: .leading)
 
-                            Text(event.eventType)
-                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(ConsolePalette.cyanGlow)
-                                .padding(.horizontal, 7)
+                            Text(event.badge)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(event.tint)
+                                .padding(.horizontal, 8)
                                 .padding(.vertical, 2)
-                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.12)))
+                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(event.tint.opacity(0.12)))
 
                             Text(event.message)
                                 .font(.system(size: 12))
@@ -609,13 +687,35 @@ public struct TasksWorkbenchView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
                         )
                     }
+
+                    if hiddenCount > 0 {
+                        Button {
+                            store.showTechnicalTimeline.toggle()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: store.showTechnicalTimeline ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 9.5))
+                                Text(store.showTechnicalTimeline
+                                     ? "Hide internal steps"
+                                     : "Show \(hiddenCount) internal step\(hiddenCount == 1 ? "" : "s")")
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ConsolePalette.textMuted)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.001)))
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(20)
             }
         }
     }
 
-    // MARK: - Adaptive Steer / Follow-up Composer Bar
+    // MARK: - Adaptive Guide / Follow-up Composer Bar
 
     @ViewBuilder
     private func detailComposerBar(_ task: TaskRecord) -> some View {
@@ -624,10 +724,10 @@ public struct TasksWorkbenchView: View {
 
         if isRunning || canFollowup {
             HStack(spacing: 10) {
-                Text(isRunning ? "STEER" : "FOLLOW-UP")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                Text(isRunning ? "Guide" : "Follow-up")
+                    .font(.system(size: 10.5, weight: .bold))
                     .foregroundStyle(isRunning ? ConsolePalette.amber : ConsolePalette.cyanGlow)
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -636,8 +736,8 @@ public struct TasksWorkbenchView: View {
 
                 TextField(
                     isRunning
-                        ? "Send mid-run steering guidance to the active worker..."
-                        : "Send a follow-up prompt in conversation \(task.convId ?? "")...",
+                        ? "Send guidance while Gemini is working…"
+                        : "Ask a follow-up question in this chat…",
                     text: $store.composerText
                 )
                 .textFieldStyle(.plain)
@@ -649,7 +749,7 @@ public struct TasksWorkbenchView: View {
 
                 let canSend = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isSendingComposer
                 ConsoleActionButton(
-                    store.isSendingComposer ? "Sending..." : (isRunning ? "Steer" : "Follow-up"),
+                    store.isSendingComposer ? "Sending..." : "Send",
                     icon: "paperplane.fill",
                     style: .primary,
                     compact: true,
@@ -667,8 +767,8 @@ public struct TasksWorkbenchView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.textMuted)
                 Text(task.ephemeral
-                     ? "Conversation was auto-cleaned on finish (--ephemeral)."
-                     : "Task has finished without an active reusable conversation slot.")
+                     ? "Gemini chat was automatically cleaned up after finishing."
+                     : "This task has finished. Run it again to start a fresh chat.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(ConsolePalette.textMuted)
                 Spacer()

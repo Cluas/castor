@@ -448,7 +448,11 @@ public enum AXPrimitives {
         let raw = candidates.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return "" }
-        let suffixes = ["，选择模型", ", 选择模型", "，Select model", ", Select model", "选择模型", "Select model"]
+        let suffixes = [
+            "，选择模型", ", 选择模型", "选择模型",
+            "，Select model", ", Select model", "Select model",
+            "，Choose model", ", Choose model", "Choose model",
+        ]
         for s in suffixes {
             if let r = trimmed.range(of: s, options: [.caseInsensitive]) {
                 let head = String(trimmed[..<r.lowerBound]).trimmingCharacters(in: CharacterSet(charactersIn: " ,，\t\n"))
@@ -1003,7 +1007,7 @@ public enum AXPrimitives {
             guard role == "AXButton" || role == "AXPopUpButton" || role == "AXMenuButton" else { return false }
             let desc = axString(el, kAXDescriptionAttribute).lowercased()
             let help = axString(el, kAXHelpAttribute).lowercased()
-            return desc.contains("选择模型") || desc.contains("select model") ||
+            return desc.contains("选择模型") || desc.contains("select model") || desc.contains("choose model") ||
                    help.contains("下一个模型") || help.contains("next model")
         })
     }
@@ -1089,6 +1093,41 @@ public enum AXPrimitives {
             return (false, cur, false, seen, "当前模式/账号无法切换到模型「\(target)」，当前可切换模型：\(avail)")
         }
         return (true, cur, true, seen, nil)
+    }
+
+    internal static func listAvailableModels(_ axApp: AXUIElement) -> (models: [String], currentModel: String?) {
+        let startModel = readCurrentModelName(axApp) ?? ""
+        guard let nextItem = findNextModelMenuItem(axApp) else {
+            return (startModel.isEmpty ? [] : [startModel], startModel.isEmpty ? nil : startModel)
+        }
+        var seen: [String] = []
+        if !startModel.isEmpty {
+            seen.append(startModel)
+        }
+        var cur = startModel
+        for _ in 0..<10 {
+            let nxt = pressNextModelAndWait(axApp, nextItem: nextItem, prevModel: cur)
+            if nxt.isEmpty || nxt == cur {
+                break
+            }
+            cur = nxt
+            if !seen.contains(nxt) {
+                seen.append(nxt)
+            }
+            if !startModel.isEmpty && nxt == startModel {
+                break
+            }
+        }
+        if !startModel.isEmpty && cur != startModel {
+            for _ in 0..<10 where cur != startModel {
+                let nxt = pressNextModelAndWait(axApp, nextItem: nextItem, prevModel: cur)
+                if nxt.isEmpty || nxt == cur {
+                    break
+                }
+                cur = nxt
+            }
+        }
+        return (seen, startModel.isEmpty ? nil : startModel)
     }
 
     // MARK: - Desktop Snapshot & Restore (for explicit folder-menu paths only)

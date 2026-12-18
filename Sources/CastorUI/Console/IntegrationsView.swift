@@ -26,10 +26,10 @@ public struct IntegrationsView: View {
     private var headerRow: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Integrations & System Health")
+                Text("Integrations & System")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(ConsolePalette.textPrimary)
-                Text("Manage the single-TCC LaunchAgent, CLI symlink, authorized Gemini folders, and Host Agent MCP bridges.")
+                Text("Manage the background service, macOS permissions, connected Gemini folders, and AI editor integrations.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(ConsolePalette.textSecondary)
             }
@@ -48,31 +48,31 @@ public struct IntegrationsView: View {
 
     private var runtimeAndPermissionsSection: some View {
         HStack(alignment: .top, spacing: 12) {
-            // Daemon Control Card
+            // Background Service Card
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Image(systemName: "bolt.shield.fill")
                         .font(.system(size: 13))
                         .foregroundStyle(ConsolePalette.cyanGlow)
-                    Text("LaunchAgent Daemon")
+                    Text("Background Service")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ConsolePalette.textPrimary)
                     Spacer()
-                    Text(store.daemonConnected ? "PID \(String(store.daemonHealth?.pid ?? 0))" : "Offline")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    Text(store.daemonConnected ? "Running" : "Stopped")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(store.daemonConnected ? ConsolePalette.emerald : ConsolePalette.amber)
                 }
 
                 Text(store.daemonConnected
-                     ? "dev.castor.daemon listening on 0600 Unix socket · Uptime \(ConsoleDurationFormatter.format(seconds: store.daemonHealth?.uptimeSec ?? 0))"
-                     : "Start dev.castor.daemon so CLI, MCP, and Console share one background AX executor.")
+                     ? "Running quietly in the background · Uptime \(ConsoleDurationFormatter.format(seconds: store.daemonHealth?.uptimeSec ?? 0))"
+                     : "Start the background service so Console, CLI, and AI editors work seamlessly.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(ConsolePalette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 8) {
                     ConsoleActionButton(
-                        store.isManagingDaemon ? "Working..." : (store.daemonConnected ? "Restart Daemon" : "Start Daemon"),
+                        store.isManagingDaemon ? "Working..." : (store.daemonConnected ? "Restart" : "Start Service"),
                         icon: "arrow.triangle.2.circlepath",
                         style: store.daemonConnected ? .glass : .primary,
                         compact: true,
@@ -82,7 +82,7 @@ public struct IntegrationsView: View {
                     }
 
                     if store.daemonConnected {
-                        ConsoleActionButton("Uninstall", style: .danger, compact: true, disabled: store.isManagingDaemon) {
+                        ConsoleActionButton("Stop & Remove", style: .danger, compact: true, disabled: store.isManagingDaemon) {
                             store.uninstallDaemon()
                         }
                     }
@@ -107,20 +107,20 @@ public struct IntegrationsView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ConsolePalette.textPrimary)
                     Spacer()
-                    Text(tccOk ? "Granted" : "Pending")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    Text(tccOk ? "Granted" : "Required")
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tccOk ? ConsolePalette.emerald : ConsolePalette.amber)
                 }
 
                 Text(tccOk
-                     ? "Castor.app holds Accessibility trust. Host terminals & MCP clients stay unprivileged."
+                     ? "Castor is authorized to drive Gemini in the background — your terminals and editors need no extra permissions."
                      : "Drag Castor.app into System Settings → Privacy & Security → Accessibility.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(ConsolePalette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 8) {
-                    ConsoleActionButton("Drag Guide", icon: "macwindow", style: tccOk ? .glass : .primary, compact: true) {
+                    ConsoleActionButton("Setup Guide", icon: "macwindow", style: tccOk ? .glass : .primary, compact: true) {
                         store.onOpenOnboardingRequested?()
                     }
 
@@ -129,7 +129,7 @@ public struct IntegrationsView: View {
                     }
 
                     if !tccOk {
-                        ConsoleActionButton(onboarding.isResettingTCC ? "Resetting..." : "Reset TCC", style: .glass, compact: true, disabled: onboarding.isResettingTCC) {
+                        ConsoleActionButton(onboarding.isResettingTCC ? "Resetting..." : "Reset Permission", style: .glass, compact: true, disabled: onboarding.isResettingTCC) {
                             onboarding.resetStaleTCCEntry()
                         }
                     }
@@ -149,17 +149,17 @@ public struct IntegrationsView: View {
         let folders = store.availableConnectedFolders
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("Gemini.app Authorized Roots (\(store.profileDisplayName))", systemImage: "folder.badge.gearshape")
+                Label("Connected Gemini Folders (\(store.profileDisplayName))", systemImage: "folder.badge.gearshape")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textPrimary)
                 Spacer()
-                ConsoleActionButton("Open Gemini.app", icon: "sparkles", style: .glass, compact: true) {
+                ConsoleActionButton("Open Gemini", icon: "sparkles", style: .glass, compact: true) {
                     onboarding.openGeminiApp()
                 }
             }
 
             if folders.isEmpty {
-                Text("No connected folders found. Open Gemini.app → Settings → Tasks → Connected Folders to authorize code roots.")
+                Text("No connected folders found. Open Gemini → Settings → Tasks → Connected Folders to allow access to your projects.")
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.amber)
                     .padding(12)
@@ -181,7 +181,7 @@ public struct IntegrationsView: View {
                                 .foregroundStyle(ConsolePalette.textPrimary)
                                 .lineLimit(1)
                             Spacer()
-                            Text("Mounted")
+                            Text("Connected")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(ConsolePalette.emerald)
                         }
@@ -201,7 +201,7 @@ public struct IntegrationsView: View {
     private var hostAgentsSection: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text("CLI & Host Agent Bridges (3-Era MCP + castor-host Skill)")
+                Text("AI Editors & CLI")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textPrimary)
                 Spacer()
@@ -211,8 +211,8 @@ public struct IntegrationsView: View {
             }
 
             HStack(spacing: 10) {
-                togglePill(title: "Install LaunchAgent at Login", subtitle: "dev.castor.daemon", isOn: $onboarding.installLaunchAgent)
-                togglePill(title: "Link CLI Binary", subtitle: "~/.local/bin/castor", isOn: $onboarding.installCliSymlink)
+                togglePill(title: "Start at Login", subtitle: "Background service", isOn: $onboarding.installLaunchAgent)
+                togglePill(title: "Command-Line Tool", subtitle: "~/.local/bin/castor", isOn: $onboarding.installCliSymlink)
             }
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -234,7 +234,7 @@ public struct IntegrationsView: View {
                         .foregroundStyle(onboarding.installDone ? ConsolePalette.emerald : ConsolePalette.cyanGlow)
                         .lineLimit(2)
                 } else {
-                    Text("Updates MCP entries cleanly without duplicating configs.")
+                    Text("Connects Castor cleanly without overwriting your existing editor configs.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
@@ -337,7 +337,7 @@ public struct IntegrationsView: View {
     }
 
     private var quickstartStrip: some View {
-        let cmd = "castor doctor && castor run --dir ~/code/x --ephemeral --brief \"Summarize README.md\""
+        let cmd = "castor run --dir ~/code/my-app --brief \"Summarize README.md\""
         return HStack(spacing: 8) {
             Text("$")
                 .foregroundStyle(ConsolePalette.cyanGlow)

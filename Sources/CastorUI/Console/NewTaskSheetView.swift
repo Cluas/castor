@@ -74,7 +74,7 @@ public struct NewTaskSheetView: View {
                 Image(systemName: "bolt.circle.fill")
                     .font(.system(size: 16))
                     .foregroundStyle(ConsolePalette.cyanGlow)
-                Text("Dispatch Gemini Task")
+                Text("New Task")
                     .font(.system(size: 16.5, weight: .bold))
                     .foregroundStyle(ConsolePalette.textPrimary)
             }
@@ -101,7 +101,7 @@ public struct NewTaskSheetView: View {
     private var directorySection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("Workspace Directory")
+                Text("Project Folder")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textSecondary)
                 Spacer()
@@ -164,13 +164,13 @@ public struct NewTaskSheetView: View {
     @ViewBuilder
     private var mountStatusBadge: some View {
         if draft.isResolvingMount {
-            Text("Checking mount...")
+            Text("Checking access…")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(ConsolePalette.textMuted)
         } else if let res = draft.mountResolution {
             if res.folderMode == "unconnected" {
                 HStack(spacing: 6) {
-                    Text("Unconnected Root")
+                    Text("Not connected in Gemini")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(ConsolePalette.amber)
                     Button("Open Gemini") {
@@ -183,7 +183,7 @@ public struct NewTaskSheetView: View {
                 }
             } else {
                 let mountLabel = res.mountDir.map(ConsolePathFormatter.tilde) ?? res.folderMode
-                Text("\(res.folderMode.capitalized) Mount · \(mountLabel)")
+                Text("Connected · \(mountLabel)")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(ConsolePalette.emerald)
             }
@@ -193,11 +193,11 @@ public struct NewTaskSheetView: View {
     private var briefSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Text("Task Instructions (Brief)")
+                Text("Instructions")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textSecondary)
                 Spacer()
-                Text("Runs asynchronously via Gemini.app Task mode")
+                Text("Runs in the background with Gemini")
                     .font(.system(size: 10.5))
                     .foregroundStyle(ConsolePalette.textMuted)
             }
@@ -243,18 +243,7 @@ public struct NewTaskSheetView: View {
                             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
                     )
 
-                TextField("Model (optional)", text: $draft.model)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ConsolePalette.textPrimary)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .frame(width: 170)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.black.opacity(0.30))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
-                    )
+                modelPickerMenu
             }
 
             HStack(spacing: 12) {
@@ -265,7 +254,7 @@ public struct NewTaskSheetView: View {
                         Image(systemName: draft.ephemeral ? "checkmark.square.fill" : "square")
                             .font(.system(size: 14))
                             .foregroundStyle(draft.ephemeral ? ConsolePalette.cyanGlow : ConsolePalette.textMuted)
-                        Text("Auto-clean Gemini session on finish (--ephemeral)")
+                        Text("Auto-delete Gemini chat when done")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(ConsolePalette.textSecondary)
                     }
@@ -306,7 +295,7 @@ public struct NewTaskSheetView: View {
 
     private var footerRow: some View {
         HStack {
-            Text("Tasks share the same daemon queue with CLI & MCP agents.")
+            Text("Synced automatically with your CLI and AI editors.")
                 .font(.system(size: 11))
                 .foregroundStyle(ConsolePalette.textMuted)
 
@@ -321,7 +310,7 @@ public struct NewTaskSheetView: View {
                 !draft.isSubmitting
 
             ConsoleActionButton(
-                draft.isSubmitting ? "Dispatching..." : "Dispatch Task",
+                draft.isSubmitting ? "Starting..." : "Run Task",
                 icon: draft.isSubmitting ? "clock.arrow.circlepath" : "paperplane.fill",
                 style: .primary,
                 disabled: !canSubmit
@@ -329,5 +318,110 @@ public struct NewTaskSheetView: View {
                 store.submitNewTask()
             }
         }
+    }
+
+    private var modelOptionsForMenu: [String] {
+        var options = store.availableModels.isEmpty ? ConsoleStore.fallbackModelOptions : store.availableModels
+        let selected = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !selected.isEmpty, !options.contains(where: { $0.caseInsensitiveCompare(selected) == .orderedSame }) {
+            options.insert(selected, at: 0)
+        }
+        return options
+    }
+
+    private var modelPickerLabelText: String {
+        let selected = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !selected.isEmpty {
+            return selected
+        }
+        if let cur = store.currentGeminiModel, !cur.isEmpty {
+            return "Default (\(cur))"
+        }
+        return "Default model"
+    }
+
+    private var modelPickerMenu: some View {
+        let selected = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultTitle = store.currentGeminiModel.map { "Default (\($0))" } ?? "Default (Auto)"
+
+        return Menu {
+            Button {
+                draft.model = ""
+            } label: {
+                if selected.isEmpty {
+                    Label(defaultTitle, systemImage: "checkmark")
+                } else {
+                    Text(defaultTitle)
+                }
+            }
+
+            Divider()
+
+            ForEach(modelOptionsForMenu, id: \.self) { model in
+                let isSelected = !selected.isEmpty && selected.caseInsensitiveCompare(model) == .orderedSame
+                let isCurrent = store.currentGeminiModel?.caseInsensitiveCompare(model) == .orderedSame
+                let title = isCurrent ? "\(model) · Current" : model
+                Button {
+                    draft.model = model
+                } label: {
+                    if isSelected {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+
+            Divider()
+
+            Button {
+                store.refreshAvailableModels(forceRefresh: true)
+            } label: {
+                Label("Refresh Models", systemImage: "arrow.clockwise")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(selected.isEmpty ? ConsolePalette.textMuted : ConsolePalette.cyanGlow)
+
+                Text(modelPickerLabelText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(selected.isEmpty ? ConsolePalette.textSecondary : ConsolePalette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 6)
+
+                if store.isLoadingModels {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(ConsolePalette.textSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(width: 196)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.30))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(
+                            selected.isEmpty ? ConsolePalette.cardBorder : ConsolePalette.cyanGlow.opacity(0.42),
+                            lineWidth: 1
+                        )
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .help("Choose which Gemini model runs this task")
     }
 }

@@ -159,6 +159,16 @@ public struct AXDraftInfo: Codable, Sendable, Equatable {
     }
 }
 
+public struct AXModelsResult: Codable, Sendable, Equatable {
+    public var models: [String]
+    public var currentModel: String?
+
+    public init(models: [String], currentModel: String? = nil) {
+        self.models = models
+        self.currentModel = currentModel
+    }
+}
+
 public protocol AXDriving: Sendable {
     func systemState() async -> AXSystemState
     func resolveMount(targetDir: String) async throws -> MountResolveResult
@@ -180,5 +190,6 @@ public protocol AXDriving: Sendable {
     func allowToolOrBackupConfirmation(convId: String) async throws -> AXAttentionActionResult
     func inspectComposerDraft(includeText: Bool) async throws -> AXDraftInfo
     func readModel() async throws -> String?
+    func listModels() async throws -> AXModelsResult
     func restartGeminiApp() async throws
 }

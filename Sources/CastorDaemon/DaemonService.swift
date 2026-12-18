@@ -15,6 +15,20 @@ public final class DaemonService: @unchecked Sendable {
     private let startedAt: Date
     private var server: UnixSocketServer?
 
+    private struct CachedModelEntry: Sendable {
+        var models: [String]
+        var currentModel: String?
+        var fetchedAt: Date
+    }
+
+    private struct ModelCacheState: Sendable {
+        var byAccount: [String: CachedModelEntry] = [:]
+    }
+
+    private static let fallbackModels: [String] = ["Pro", "Thinking", "Fast"]
+    private static let modelCacheTTL: TimeInterval = 300
+    private let modelCacheLock = OSAllocatedUnfairLock(initialState: ModelCacheState())
+
     private struct LifecycleState: Sendable {
         var started = false
         var stopped = false
@@ -135,6 +149,11 @@ public final class DaemonService: @unchecked Sendable {
                 let result = try await ax.resolveMount(targetDir: trimmed)
                 return .response(try okResponse(id: request.id, value: result))
 
+            case "models.list":
+                let params = try decodeOptionalParams(ModelListParams.self, from: request.params)
+                let result = await handleModelsList(refresh: params?.refresh ?? false)
+                return .response(try okResponse(id: request.id, value: result))
+
             case "pool.status":
                 let result = try await scheduler.status()
                 return .response(try okResponse(id: request.id, value: result))
@@ -233,6 +252,93 @@ public final class DaemonService: @unchecked Sendable {
             activeTaskCount: activeCount,
             idleSlotCount: idleCount
         )
+    }
+
+    private func handleModelsList(refresh: Bool) async -> ModelListResult {
+        let sys = await ax.systemState()
+        let accountKey = sys.activeUserAlias ?? "default"
+
+        if !refresh, let cached = cachedModels(for: accountKey, allowExpired: false) {
+            return ModelListResult(models: cached.models, currentModel: cached.currentModel, source: "live")
+        }
+
+        let activeCount = await supervisor.activeTaskCount()
+        if activeCount > 0 {
+            if let stale = cachedModels(for: accountKey, allowExpired: true) {
+                return ModelListResult(models: stale.models, currentModel: stale.currentModel, source: "live")
+            }
+            let current = (sys.tccTrusted && sys.geminiRunning) ? ((try? await ax.readModel()) ?? nil) : nil
+            return ModelListResult(
+                models: Self.mergeFallbackModels(current: current),
+                currentModel: current,
+                source: "fallback"
+            )
+        }
+
+        if sys.tccTrusted && sys.geminiRunning && !sys.screenLocked && !sys.displayAsleep {
+            if let live = try? await ax.listModels() {
+                let normalized = Self.dedupeModels(live.models)
+                if !normalized.isEmpty {
+                    let entry = CachedModelEntry(models: normalized, currentModel: live.currentModel, fetchedAt: Date())
+                    modelCacheLock.withLock { state in
+                        state.byAccount[accountKey] = entry
+                    }
+                    return ModelListResult(models: normalized, currentModel: live.currentModel, source: "live")
+                }
+            }
+        }
+
+        if let stale = cachedModels(for: accountKey, allowExpired: true) {
+            return ModelListResult(models: stale.models, currentModel: stale.currentModel, source: "live")
+        }
+
+        let current = (sys.tccTrusted && sys.geminiRunning) ? ((try? await ax.readModel()) ?? nil) : nil
+        return ModelListResult(
+            models: Self.mergeFallbackModels(current: current),
+            currentModel: current,
+            source: "fallback"
+        )
+    }
+
+    private func cachedModels(for accountKey: String, allowExpired: Bool) -> CachedModelEntry? {
+        let now = Date()
+        return modelCacheLock.withLock { state in
+            guard let entry = state.byAccount[accountKey], !entry.models.isEmpty else {
+                return nil
+            }
+            if allowExpired || now.timeIntervalSince(entry.fetchedAt) < Self.modelCacheTTL {
+                return entry
+            }
+            return nil
+        }
+    }
+
+    private static func dedupeModels(_ models: [String]) -> [String] {
+        var result: [String] = []
+        var seenLower = Set<String>()
+        for raw in models {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let key = trimmed.lowercased()
+            if seenLower.insert(key).inserted {
+                result.append(trimmed)
+            }
+        }
+        return result
+    }
+
+    private static func mergeFallbackModels(current: String?) -> [String] {
+        var combined: [String] = []
+        if let current = current?.trimmingCharacters(in: .whitespacesAndNewlines), !current.isEmpty {
+            combined.append(current)
+        }
+        combined.append(contentsOf: fallbackModels)
+        return dedupeModels(combined)
+    }
+
+    private func decodeOptionalParams<T: Decodable>(_ type: T.Type, from raw: JSONValue?) throws -> T? {
+        guard let raw, raw != .null else { return nil }
+        return try raw.decode(T.self)
     }
 
     private func okResponse<T: Encodable>(id: String, value: T) throws -> CDPResponse {

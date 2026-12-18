@@ -161,8 +161,8 @@ public struct ConsoleMainView: View {
             // Compact System Health footer card
             VStack(alignment: .leading, spacing: 8) {
                 sidebarStatusRow(
-                    title: "Daemon",
-                    value: store.daemonConnected ? "PID \(store.daemonHealth?.pid ?? 0)" : "Offline",
+                    title: "Service",
+                    value: store.daemonConnected ? "Running" : "Stopped",
                     ok: store.daemonConnected
                 )
                 sidebarStatusRow(
@@ -171,16 +171,16 @@ public struct ConsoleMainView: View {
                     ok: store.effectiveTCCTrusted
                 )
                 sidebarStatusRow(
-                    title: "Gemini.app",
+                    title: "Gemini",
                     value: (store.daemonHealth?.geminiRunning ?? store.onboardingViewModel.geminiRunning)
                         ? "Running"
-                        : ((store.daemonHealth?.geminiInstalled ?? store.onboardingViewModel.geminiInstalled) ? "Installed" : "Missing"),
+                        : ((store.daemonHealth?.geminiInstalled ?? store.onboardingViewModel.geminiInstalled) ? "Ready" : "Not Found"),
                     ok: store.daemonHealth?.geminiInstalled ?? store.onboardingViewModel.geminiInstalled
                 )
 
                 if !store.daemonConnected {
                     ConsoleActionButton(
-                        store.isManagingDaemon ? "Starting..." : "Start Daemon",
+                        store.isManagingDaemon ? "Starting..." : "Start Service",
                         icon: "bolt.fill",
                         style: .primary,
                         compact: true,

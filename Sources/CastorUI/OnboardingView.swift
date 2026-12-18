@@ -122,7 +122,7 @@ public struct OnboardingView: View {
             HStack(spacing: 8) {
                 stepperNode(index: 0, label: "Accessibility")
                 stepperConnector(active: viewModel.currentStep >= 1 || (!viewModel.isSnapshot && viewModel.tccTrusted))
-                stepperNode(index: 1, label: "Setup & Agents")
+                stepperNode(index: 1, label: "Finish Setup")
             }
         }
     }
@@ -201,7 +201,7 @@ public struct OnboardingView: View {
                     .tracking(-0.3)
                     .foregroundStyle(.white)
 
-                Text("Drag the Castor icon onto System Settings → Privacy & Security → Accessibility so only Castor drives Gemini.app UI.")
+                Text("Drag the Castor icon onto System Settings → Privacy & Security → Accessibility so Castor can run Gemini tasks in the background.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(2)
@@ -271,7 +271,7 @@ public struct OnboardingView: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(CastorPalette.emerald)
 
-            Text("Permission verified — continue to install the LaunchAgent and host agent bridges.")
+            Text("Permission verified — continue to finish setup and connect your AI editors.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.white.opacity(0.84))
                 .lineLimit(1)
@@ -306,8 +306,8 @@ public struct OnboardingView: View {
             iconName = "arrow.counterclockwise.circle"
             iconColor = CastorPalette.cyanGlow.opacity(0.85)
             messageText = viewModel.isAdHocSigned
-                ? "Already toggled ON after a rebuild? Reset the stale macOS entry first."
-                : "Already toggled ON in Settings? Reset the cached macOS entry and re-add."
+                ? "Already toggled ON after an update? Reset the cached macOS permission first."
+                : "Already toggled ON in Settings? Reset the cached macOS permission and re-add."
             textColor = .white.opacity(0.68)
             fillColor = CastorPalette.cardFill
             borderColor = CastorPalette.cardBorder
@@ -638,11 +638,11 @@ public struct OnboardingView: View {
     private var installStep: some View {
         VStack(alignment: .leading, spacing: 11) {
             VStack(alignment: .leading, spacing: 5) {
-                Text("Activate Daemon & Host Agents")
+                Text("Finish Setup & Connect Editors")
                     .font(.system(size: 21, weight: .bold))
                     .tracking(-0.3)
                     .foregroundStyle(.white)
-                Text("Install the background LaunchAgent, CLI symlink, and 3-era MCP + Skill bridges.")
+                Text("Enable the background service, command-line tool, and integrations for your AI editors.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.68))
             }
@@ -652,13 +652,13 @@ public struct OnboardingView: View {
             // Runtime services toggles
             HStack(spacing: 12) {
                 serviceSwitchCard(
-                    title: "LaunchAgent at Login",
-                    subtitle: "dev.castor.daemon • 0600 socket",
+                    title: "Start at Login",
+                    subtitle: "Runs quietly in the background",
                     icon: "bolt.shield.fill",
                     isOn: $viewModel.installLaunchAgent
                 )
                 serviceSwitchCard(
-                    title: "CLI Symlink",
+                    title: "Command-Line Tool",
                     subtitle: "~/.local/bin/castor",
                     icon: "terminal.fill",
                     isOn: $viewModel.installCliSymlink
@@ -668,7 +668,7 @@ public struct OnboardingView: View {
             // Host agents 2x2 Bento grid
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Host Agent Bridges (MCP + castor-host Skill)")
+                    Text("AI Editor Integrations")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.74))
                     Spacer()
@@ -729,7 +729,7 @@ public struct OnboardingView: View {
             HStack(spacing: 8) {
                 Text("$")
                     .foregroundStyle(CastorPalette.cyanGlow)
-                Text("castor doctor && castor run --dir ~/code/x --ephemeral \"Summarize README.md\"")
+                Text("castor run --dir ~/code/my-app --brief \"Summarize README.md\"")
                     .foregroundStyle(.white.opacity(0.82))
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -762,16 +762,16 @@ public struct OnboardingView: View {
     }
 
     private var environmentReadinessStrip: some View {
-        let geminiState = viewModel.geminiInstalled ? (viewModel.geminiRunning ? "Running" : "Installed") : "Not Found"
+        let geminiState = viewModel.geminiInstalled ? (viewModel.geminiRunning ? "Running" : "Ready") : "Not Found"
         let foldersCount = viewModel.connectedFolders.count
-        let foldersText = "\(foldersCount) Folder\(foldersCount == 1 ? "" : "s") Mounted"
+        let foldersText = "\(foldersCount) Folder\(foldersCount == 1 ? "" : "s") Connected"
         let foldersTooltip = viewModel.connectedFolders.isEmpty
-            ? "Connect folders in Gemini.app → Settings → Tasks → Connected Folders"
+            ? "Connect folders in Gemini → Settings → Tasks → Connected Folders"
             : viewModel.connectedFolders.map(tildePath).joined(separator: "\n")
 
         return HStack(spacing: 10) {
             readinessPill(
-                label: "Gemini.app",
+                label: "Gemini",
                 value: geminiState,
                 ok: viewModel.geminiInstalled
             )
@@ -987,8 +987,8 @@ public struct OnboardingView: View {
                     }
                     Text(
                         canContinue
-                            ? "Only the single LaunchAgent holds Accessibility — your terminals stay untouched."
-                            : "Grant Accessibility permission above to unlock Setup & Agents."
+                            ? "Only Castor needs Accessibility permission — your terminals and editors stay untouched."
+                            : "Grant Accessibility permission above to continue."
                     )
                     .font(.system(size: 11.5))
                     .foregroundStyle(.white.opacity(canContinue ? 0.54 : 0.52))

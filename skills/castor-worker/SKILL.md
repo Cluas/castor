@@ -27,7 +27,7 @@ All files live in the same directory as `task.json` (`<project_dir>/.castor/task
    {"ts":"2026-01-01T00:00:00Z","type":"progress","step":"build","pct":50,"message":"Running unit tests"}
    ```
    Valid `type` values: `progress`, `milestone`, `blocked`, `heartbeat`.
-3. **Final report** — Write clear Markdown summary, evidence, and changed files to `result.md`.
+3. **Final report** — Write clear, human-readable Markdown summary, evidence, and changed files to `result.md`. Do NOT put protocol labels (`CTP/1`), nonce strings, or internal task IDs in headings or body text.
 4. **Completion receipt (REQUIRED, write last & atomically)** — Write `done.json.tmp` and rename to `done.json`:
    ```json
    {
@@ -67,5 +67,6 @@ If you only want to report an intermediate heads-up while continuing to wait for
 ## 4. Rules
 
 - Echo `protocol: "ctp/1"`, `task_id`, and `nonce` **verbatim** from `task.json` — mismatched nonces are rejected to prevent crosstalk.
+- Write `result.md` cleanly for human readers without `CTP/1`, `nonce`, or internal `task_id` prefixes in headings or body text.
 - Always write `result.md` **before** writing `done.json`.
 - Keep your final chat reply brief (1-2 lines confirming `done.json` was written).

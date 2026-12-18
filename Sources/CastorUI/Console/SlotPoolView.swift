@@ -48,10 +48,10 @@ public struct SlotPoolView: View {
     private var headerRow: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Gemini Conversation Pool")
+                Text("Gemini Sessions")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(ConsolePalette.textPrimary)
-                Text("Inspect reusable worker conversation slots, pre-warm mounts, and prune excess idle sessions.")
+                Text("Manage reusable background chats, prepare sessions in advance, and clear unused history.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(ConsolePalette.textSecondary)
             }
@@ -81,20 +81,20 @@ public struct SlotPoolView: View {
                 tint: ConsolePalette.indigoGlow
             )
             poolStatCard(
-                title: "Total Slots",
-                value: "\(slots.count) Tracked",
+                title: "Sessions",
+                value: "\(slots.count) Total",
                 icon: "square.stack.3d.up.fill",
                 tint: ConsolePalette.cyanGlow
             )
             poolStatCard(
-                title: "Idle / Busy",
-                value: "\(idleCount) Idle · \(busyCount) Busy",
+                title: "Status",
+                value: "\(idleCount) Ready · \(busyCount) Working",
                 icon: "bolt.circle.fill",
                 tint: ConsolePalette.emerald
             )
             poolStatCard(
                 title: "Attention",
-                value: "\(attentionCount) Flagged",
+                value: attentionCount == 0 ? "All Clear" : "\(attentionCount) Flagged",
                 icon: "exclamationmark.triangle.fill",
                 tint: attentionCount > 0 ? ConsolePalette.amber : ConsolePalette.emerald
             )
@@ -136,7 +136,7 @@ public struct SlotPoolView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(ConsolePalette.cyanGlow)
 
-                Text("Pre-warm:")
+                Text("Prepare:")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textSecondary)
 
@@ -152,7 +152,7 @@ public struct SlotPoolView: View {
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Text(store.prepareDir.isEmpty ? "Choose Mount" : ConsolePathFormatter.tilde(store.prepareDir))
+                        Text(store.prepareDir.isEmpty ? "Choose Folder" : ConsolePathFormatter.tilde(store.prepareDir))
                             .font(.system(size: 11.5, design: .monospaced))
                             .lineLimit(1)
                         Image(systemName: "chevron.up.chevron.down")
@@ -193,7 +193,7 @@ public struct SlotPoolView: View {
                 }
 
                 ConsoleActionButton(
-                    store.isPreparingSlot ? "Preparing..." : "Prepare",
+                    store.isPreparingSlot ? "Creating..." : "Create",
                     style: .primary,
                     compact: true,
                     disabled: store.isPreparingSlot || store.prepareDir.isEmpty
@@ -209,9 +209,9 @@ public struct SlotPoolView: View {
                     .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
             )
 
-            // Prune Card
+            // Clean Up Card
             HStack(spacing: 8) {
-                Text("Keep/mount:")
+                Text("Keep per folder:")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textSecondary)
 
@@ -247,7 +247,7 @@ public struct SlotPoolView: View {
                 }
 
                 ConsoleActionButton(
-                    store.isPruning ? "Scanning..." : "Prune Preview",
+                    store.isPruning ? "Checking..." : "Clean Up",
                     icon: "trash",
                     style: .glass,
                     compact: true,
@@ -274,7 +274,7 @@ public struct SlotPoolView: View {
                 .font(.system(size: 15))
                 .foregroundStyle(ConsolePalette.amber)
 
-            Text("\(preview.candidateConvIds.count) idle slot(s) exceed keep=\(store.pruneKeepPerMount) per mount (\(preview.candidateConvIds.joined(separator: ", "))).")
+            Text("\(preview.candidateConvIds.count) idle session(s) exceed your limit of \(store.pruneKeepPerMount) per folder.")
                 .font(.system(size: 12))
                 .foregroundStyle(ConsolePalette.textPrimary)
                 .lineLimit(2)
@@ -286,7 +286,7 @@ public struct SlotPoolView: View {
             }
 
             ConsoleActionButton(
-                store.isPruning ? "Deleting..." : "Delete Excess",
+                store.isPruning ? "Deleting..." : "Delete Unused",
                 icon: "trash.fill",
                 style: .danger,
                 compact: true,
@@ -309,10 +309,10 @@ public struct SlotPoolView: View {
             Image(systemName: "square.stack.3d.up.slash")
                 .font(.system(size: 28))
                 .foregroundStyle(ConsolePalette.textMuted)
-            Text("No conversation slots cached")
+            Text("No active Gemini sessions")
                 .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(ConsolePalette.textPrimary)
-            Text("Slots are created automatically on dispatch or pre-warmed via Prepare.")
+            Text("Sessions are created automatically when you run a task, or you can prepare one above.")
                 .font(.system(size: 12))
                 .foregroundStyle(ConsolePalette.textMuted)
         }
@@ -332,7 +332,7 @@ public struct SlotPoolView: View {
                     .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(ConsolePalette.cyanGlow)
                 Spacer()
-                Text("\(slots.count) slot(s)")
+                Text("\(slots.count) session\(slots.count == 1 ? "" : "s")")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(ConsolePalette.textMuted)
             }
@@ -355,9 +355,10 @@ public struct SlotPoolView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(slot.convId)
-                        .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                    Text(ConsoleDisplayFormatter.shortSessionLabel(slot.convId))
+                        .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(ConsolePalette.textPrimary)
+                        .help(slot.convId)
 
                     Text(slot.status.displayLabel)
                         .font(.system(size: 10.5, weight: .semibold))
@@ -366,25 +367,25 @@ public struct SlotPoolView: View {
                         .padding(.vertical, 2)
                         .background(Capsule().fill(tint.opacity(0.14)))
 
-                    if let outcome = slot.lastOutcome, !outcome.isEmpty {
+                    if let outcome = ConsoleDisplayFormatter.friendlyLastOutcome(slot.lastOutcome) {
                         Text(outcome)
-                            .font(.system(size: 10, design: .monospaced))
+                            .font(.system(size: 10.5))
                             .foregroundStyle(ConsolePalette.textMuted)
                     }
                 }
 
                 HStack(spacing: 12) {
-                    Text("Turns: \(slot.turns)/15")
+                    Text("\(slot.turns) / 15 turns")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(ConsolePalette.textSecondary)
 
                     if let reservedUntil = slot.reservedUntil {
-                        Text("Reserved: \(ConsoleDurationFormatter.remaining(until: reservedUntil))")
+                        Text("Kept for \(ConsoleDurationFormatter.remaining(until: reservedUntil))")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(ConsolePalette.textMuted)
                     }
 
-                    Text("Used \(ConsoleDurationFormatter.shortTime(slot.lastUsedAt))")
+                    Text("Last used \(ConsoleDurationFormatter.shortTime(slot.lastUsedAt))")
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
@@ -397,11 +398,11 @@ public struct SlotPoolView: View {
                     store.jumpToTask(taskId)
                 } label: {
                     HStack(spacing: 4) {
-                        Text(taskId)
+                        Text("View Task")
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 9.5))
                     }
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(ConsolePalette.cyanGlow)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)

@@ -31,7 +31,7 @@ public final class ConsoleStore: ObservableObject {
         public var title: String {
             switch self {
             case .tasks: return "Tasks"
-            case .pool: return "Slot Pool"
+            case .pool: return "Sessions"
             case .integrations: return "Integrations"
             }
         }
@@ -67,9 +67,16 @@ public final class ConsoleStore: ObservableObject {
     }
 
     // Navigation & view state
+    public static let fallbackModelOptions: [String] = ["Pro", "Thinking", "Fast"]
+
     @Published public var selectedTab: ConsoleTab
     @Published public var hoveredTab: ConsoleTab? = nil
     @Published public var isBriefExpanded: Bool = false
+    @Published public var showRawOutput: Bool = false
+    @Published public var showTechnicalTimeline: Bool = false
+    @Published public var availableModels: [String] = ConsoleStore.fallbackModelOptions
+    @Published public var currentGeminiModel: String? = nil
+    @Published public var isLoadingModels: Bool = false
     @Published public var taskFilter: TaskFilter = .all
     @Published public var searchQuery: String = ""
     @Published public var selectedTaskId: String?
@@ -192,10 +199,10 @@ public final class ConsoleStore: ObservableObject {
         if alias.lowercased().hasPrefix("user") {
             let suffix = String(alias.dropFirst(4))
             if !suffix.isEmpty, Int(suffix) != nil {
-                return "Profile \(suffix) (\(alias))"
+                return "Account \(suffix)"
             }
         }
-        return "Signed in (\(alias))"
+        return alias.contains("@") ? alias : "Signed in"
     }
 
     // MARK: - Lifecycle & Live Event Stream
@@ -222,6 +229,7 @@ public final class ConsoleStore: ObservableObject {
 
         Task { @MainActor [weak self] in
             await self?.refreshAll(quiet: false)
+            self?.refreshAvailableModels(forceRefresh: false)
         }
     }
 
@@ -388,6 +396,7 @@ public final class ConsoleStore: ObservableObject {
             selectedTaskId = taskId
             composerText = ""
             isBriefExpanded = false
+            showTechnicalTimeline = false
             selectedTaskDetail = nil
         }
         Task { @MainActor [weak self] in
@@ -412,19 +421,59 @@ public final class ConsoleStore: ObservableObject {
         newTaskDraft.submitError = nil
         showNewTaskSheet = true
         resolveDraftMount()
+        refreshAvailableModels(forceRefresh: false)
     }
 
     public func prefillRunAgain(from task: TaskRecord) {
         newTaskDraft.dir = task.projectDir
         newTaskDraft.briefText = task.briefText
         newTaskDraft.convTitle = task.convTitle ?? ""
-        newTaskDraft.model = task.model ?? ""
+        newTaskDraft.model = ConsoleDisplayFormatter.cleanModelName(task.model) ?? ""
         newTaskDraft.timeoutMinutes = max(1, Int((task.timeoutSec / 60.0).rounded()))
         newTaskDraft.ephemeral = task.ephemeral
         newTaskDraft.submitError = nil
         selectedTab = .tasks
         showNewTaskSheet = true
         resolveDraftMount()
+        refreshAvailableModels(forceRefresh: false)
+    }
+
+    public func refreshAvailableModels(forceRefresh: Bool = false) {
+        guard !isSnapshot else { return }
+        if isLoadingModels && !forceRefresh { return }
+
+        isLoadingModels = true
+        let socketURL = CastorPaths.socketPath()
+
+        Task { @MainActor [weak self] in
+            let fetched: ModelListResult? = await Task.detached(priority: .userInitiated) {
+                let client = UnixSocketClient(socketURL: socketURL)
+                return try? await client.callTyped(
+                    method: "models.list",
+                    params: ModelListParams(refresh: forceRefresh),
+                    timeoutSec: 12.0
+                )
+            }.value
+
+            guard let self else { return }
+            self.isLoadingModels = false
+
+            if let fetched {
+                let cleaned = fetched.models.compactMap { ConsoleDisplayFormatter.cleanModelName($0) }
+                var deduped: [String] = []
+                var seenLower = Set<String>()
+                for item in cleaned {
+                    let key = item.lowercased()
+                    if seenLower.insert(key).inserted {
+                        deduped.append(item)
+                    }
+                }
+                self.availableModels = deduped.isEmpty ? Self.fallbackModelOptions : deduped
+                self.currentGeminiModel = ConsoleDisplayFormatter.cleanModelName(fetched.currentModel)
+            } else if self.availableModels.isEmpty {
+                self.availableModels = Self.fallbackModelOptions
+            }
+        }
     }
 
     public func chooseDirectoryWithPanel() {
@@ -527,7 +576,7 @@ public final class ConsoleStore: ObservableObject {
                 self.selectedTab = .tasks
                 self.taskFilter = .all
                 self.selectedTaskId = result.task.taskId
-                self.showToast("Dispatched \(result.task.taskId)")
+                self.showToast("Task started")
                 await self.refreshAll(quiet: true)
             } catch {
                 guard let self else { return }
@@ -559,7 +608,7 @@ public final class ConsoleStore: ObservableObject {
                     guard let self else { return }
                     self.composerText = ""
                     self.isSendingComposer = false
-                    self.showToast("Steer instruction sent")
+                    self.showToast("Guidance sent")
                     await self.refreshAll(quiet: true)
                 } else if let convId = task.convId, !task.ephemeral {
                     let result: TaskSubmitResult = try await Task.detached(priority: .userInitiated) {
@@ -574,7 +623,7 @@ public final class ConsoleStore: ObservableObject {
                     self.composerText = ""
                     self.isSendingComposer = false
                     self.selectedTaskId = result.task.taskId
-                    self.showToast("Follow-up dispatched (\(result.task.taskId))")
+                    self.showToast("Follow-up sent")
                     await self.refreshAll(quiet: true)
                 } else {
                     self?.isSendingComposer = false
@@ -602,7 +651,7 @@ public final class ConsoleStore: ObservableObject {
                     )
                 }.value
                 guard let self else { return }
-                self.showToast("Cancelled \(task.taskId)")
+                self.showToast("Task cancelled")
                 await self.refreshAll(quiet: true)
             } catch {
                 self?.showToast(Self.describeError(error), isError: true)
@@ -635,7 +684,7 @@ public final class ConsoleStore: ObservableObject {
                 }.value
                 guard let self else { return }
                 self.isPreparingSlot = false
-                self.showToast("Prepared \(res.createdConvIds.count) slot(s) on \(ConsolePathFormatter.shortName(res.mountDir))")
+                self.showToast("Created \(res.createdConvIds.count) session(s) for \(ConsolePathFormatter.shortName(res.mountDir))")
                 await self.refreshAll(quiet: true)
             } catch {
                 guard let self else { return }
@@ -665,9 +714,9 @@ public final class ConsoleStore: ObservableObject {
                 self.isPruning = false
                 self.prunePreview = res
                 if res.candidateConvIds.isEmpty {
-                    self.showToast("Pool is clean — 0 excess idle slots found.")
+                    self.showToast("Everything is tidy — no idle sessions to clean up.")
                 } else {
-                    self.showToast("Found \(res.candidateConvIds.count) candidate slot(s) to prune.")
+                    self.showToast("Found \(res.candidateConvIds.count) idle session(s) ready to remove.")
                 }
             } catch {
                 guard let self else { return }
@@ -696,7 +745,7 @@ public final class ConsoleStore: ObservableObject {
                 guard let self else { return }
                 self.isPruning = false
                 self.prunePreview = nil
-                self.showToast("Deleted \(res.deletedConvIds.count) slot(s)\(res.pendingConvIds.isEmpty ? "" : " (\(res.pendingConvIds.count) queued)")")
+                self.showToast("Removed \(res.deletedConvIds.count) session(s)\(res.pendingConvIds.isEmpty ? "" : " (\(res.pendingConvIds.count) pending)")")
                 await self.refreshAll(quiet: true)
             } catch {
                 guard let self else { return }
@@ -721,7 +770,7 @@ public final class ConsoleStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: 600_000_000)
                 guard let self else { return }
                 self.isManagingDaemon = false
-                self.showToast("Daemon ready: \(ConsolePathFormatter.shortName(binaryPath))")
+                self.showToast("Background service is running")
                 _ = msg
                 await self.refreshAll(quiet: true)
             } catch {
@@ -743,7 +792,7 @@ public final class ConsoleStore: ObservableObject {
                 }.value
                 guard let self else { return }
                 self.isManagingDaemon = false
-                self.showToast("LaunchAgent unloaded and removed")
+                self.showToast("Background service stopped")
                 await self.refreshAll(quiet: true)
             } catch {
                 guard let self else { return }
@@ -828,13 +877,13 @@ public final class ConsoleStore: ObservableObject {
             projectDir: codeCastor,
             mountDir: "\(home)/code",
             convId: "c_01JCASTORRUN",
-            convTitle: "Implement SQLite auto-GC",
+            convTitle: "Add caching to API client",
             model: "gemini-4-pro",
             phase: .running,
-            briefText: "Audit TaskSupervisor and implement background slot GC preserving keepPerMount=2.",
+            briefText: "Review HTTP retry paths and cache read-only responses for 60 seconds.",
             resultPath: "\(home)/Library/Application Support/castor/results/tsk_8f2a9c01.md",
             mailboxDir: "/tmp/mailbox/tsk_8f2a9c01",
-            summary: "Worker mounted ~/code, updated schema v2 migration, running verification suite.",
+            summary: "Added in-memory cache for GET requests; running test suite now.",
             ephemeral: true,
             timeoutSec: 900,
             createdAt: now.addingTimeInterval(-84),
@@ -848,12 +897,13 @@ public final class ConsoleStore: ObservableObject {
             projectDir: codeGeminiDock,
             mountDir: codeGeminiDock,
             convId: "c_01JCASTOR992",
-            convTitle: "Summarize architecture docs",
+            convTitle: "Audit app performance & startup",
+            model: "Pro",
             phase: .done,
-            briefText: "Read ARCHITECTURE.md and summarize CDP/1 vs CTP/1 boundaries.",
+            briefText: "Profile cold startup latency and recommend top improvements with estimated savings.",
             resultPath: "\(home)/Library/Application Support/castor/results/tsk_4d19e3b2.md",
             mailboxDir: "/tmp/mailbox/tsk_4d19e3b2",
-            summary: "Summarized control-plane CDP/1 vs worker CTP/1 protocol boundaries in 5 bullet points.",
+            summary: "Found 3 startup bottlenecks and estimated a **420ms** reduction in launch time.",
             ephemeral: false,
             timeoutSec: 600,
             createdAt: now.addingTimeInterval(-420),
@@ -868,12 +918,12 @@ public final class ConsoleStore: ObservableObject {
             projectDir: codeCastor,
             mountDir: "\(home)/code",
             convId: "c_01JCASTORATT",
-            convTitle: "Run release packaging script",
+            convTitle: "Run release build checks",
             phase: .needsAttention,
-            briefText: "Run ./scripts/package-dmg.sh and verify codesign strict check.",
+            briefText: "Build the signed macOS app bundle and verify code signing.",
             resultPath: "\(home)/Library/Application Support/castor/results/tsk_2c07a114.md",
             mailboxDir: "/tmp/mailbox/tsk_2c07a114",
-            summary: "Waiting for tool confirmation in Gemini.app.",
+            summary: "Waiting for tool approval in Gemini.",
             ephemeral: false,
             timeoutSec: 900,
             createdAt: now.addingTimeInterval(-190),
@@ -885,17 +935,30 @@ public final class ConsoleStore: ObservableObject {
         store.selectedTaskDetail = TaskDetailResult(
             task: doneTask,
             resultText: """
-            ### Architecture Summary
+            ## Performance Audit
 
-            - **CDP/1 (Host ↔ Daemon)**: Strict typed JSON-RPC over 0600 AF_UNIX socket (`daemon.sock`), supporting 12 methods + `task.subscribe` event stream.
-            - **CTP/1 (Daemon ↔ Worker)**: File-based mailbox protocol (`manifest.json`, `inbox.md`, `done.json`) so Gemini Workers communicate cleanly without touching Accessibility.
-            - **Single-TCC Boundary**: Only `dev.castor.daemon` inside `/Applications/Castor.app` holds `AXUIElement` permissions; CLI, MCP, and Console UI remain unprivileged clients.
+            - **Defer Plugin Scan**: Move `WorkspaceScanner.load()` off the main thread during launch.
+            - **Lazy Syntax Highlighting**: Parse large code blocks incrementally after the first paint.
+            - **Asset Warmup**: Preload `AppIcon` assets once and reuse across views.
+
+            | Area | Current | Target |
+            | :--- | :--- | :--- |
+            | Cold Launch | `780 ms` | `360 ms` |
+            | Tab Switch | `95 ms` | `< 16 ms` |
+            | Idle Memory | `142 MB` | `88 MB` |
+
+            > Tip: Applying the top two fixes reduces cold startup latency by more than half with zero API changes.
+
+            ```bash
+            swift build -c release && swift test
+            ```
             """,
             events: [
-                TaskEventRecord(id: 1, taskId: doneTask.taskId, ts: now.addingTimeInterval(-420), eventType: "queued", message: "Accepted from CLI client"),
-                TaskEventRecord(id: 2, taskId: doneTask.taskId, ts: now.addingTimeInterval(-419), eventType: "leasing", message: "Leased reusable slot c_01JCASTOR992"),
-                TaskEventRecord(id: 3, taskId: doneTask.taskId, ts: now.addingTimeInterval(-416), eventType: "running", message: "Dispatched CTP/1 brief via GeminiAXDriver"),
-                TaskEventRecord(id: 4, taskId: doneTask.taskId, ts: now.addingTimeInterval(-392), eventType: "done", message: "Receipt validated cleanly (28.0s)"),
+                TaskEventRecord(id: 1, taskId: doneTask.taskId, ts: now.addingTimeInterval(-420), eventType: "phase.queued", message: "Task queued"),
+                TaskEventRecord(id: 2, taskId: doneTask.taskId, ts: now.addingTimeInterval(-419), eventType: "phase.leasing", message: "Leasing conversation slot"),
+                TaskEventRecord(id: 3, taskId: doneTask.taskId, ts: now.addingTimeInterval(-416), eventType: "phase.running", message: "Dispatched to conversation sidebar.conversation.c_01JCASTOR992"),
+                TaskEventRecord(id: 4, taskId: doneTask.taskId, ts: now.addingTimeInterval(-400), eventType: "task.nudge", message: "Sent CTP/1 nudge for missing done.json"),
+                TaskEventRecord(id: 5, taskId: doneTask.taskId, ts: now.addingTimeInterval(-392), eventType: "phase.done", message: "Completed startup audit in 28.0s"),
             ]
         )
 
@@ -941,7 +1004,10 @@ public final class ConsoleStore: ObservableObject {
             ]
         )
 
+        store.availableModels = ["Pro", "Thinking", "Fast"]
+        store.currentGeminiModel = "Pro"
         store.newTaskDraft.dir = codeCastor
+        store.newTaskDraft.model = "Pro"
         store.newTaskDraft.briefText = "Audit error handling in UnixSocketClient and add missing unit test coverage."
         store.newTaskDraft.mountResolution = MountResolveResult(
             targetDir: codeCastor,

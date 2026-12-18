@@ -415,3 +415,29 @@ public struct TaskSubscribeParams: Codable, Sendable, Equatable {
     public var taskId: String?
     public init(taskId: String? = nil) { self.taskId = taskId }
 }
+
+public struct ModelListParams: Codable, Sendable, Equatable {
+    public var refresh: Bool?
+
+    public init(refresh: Bool? = nil) {
+        self.refresh = refresh
+    }
+}
+
+public struct ModelListResult: Codable, Sendable, Equatable {
+    public var models: [String]
+    public var currentModel: String?
+    public var source: String
+
+    enum CodingKeys: String, CodingKey {
+        case models
+        case currentModel = "current_model"
+        case source
+    }
+
+    public init(models: [String], currentModel: String? = nil, source: String) {
+        self.models = models
+        self.currentModel = currentModel
+        self.source = source
+    }
+}

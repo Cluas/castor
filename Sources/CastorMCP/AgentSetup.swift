@@ -365,6 +365,6 @@ public enum AgentSetup {
     description: CTP/1 file-mailbox protocol instructions for Gemini.app Task mode workers.
     ---
     # Castor Worker Skill (CTP/1)
-    When receiving `CTP/1 task=<path> nonce=<nonce>`, read `task.json` and `brief.md`, write `result.md`, and atomically write `done.json` with matching `task_id` and `nonce`.
+    When receiving `CTP/1 task=<path> nonce=<nonce>`, read `task.json` and `brief.md`, write clean human-readable Markdown to `result.md` (without `CTP/1` or internal IDs in headings), and atomically write `done.json` with matching `task_id` and `nonce`.
     """
 }

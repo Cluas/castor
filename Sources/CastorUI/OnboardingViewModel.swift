@@ -54,10 +54,10 @@ public final class OnboardingViewModel: ObservableObject {
         if alias.lowercased().hasPrefix("user") {
             let suffix = String(alias.dropFirst(4))
             if !suffix.isEmpty, Int(suffix) != nil {
-                return "Profile \(suffix) (\(alias))"
+                return "Account \(suffix)"
             }
         }
-        return "Signed in (\(alias))"
+        return alias.contains("@") ? alias : "Signed in"
     }
 
     public var canAdvanceFromAccessibility: Bool {
@@ -315,7 +315,7 @@ public final class OnboardingViewModel: ObservableObject {
     }
 
     public func copyQuickstartCommand() {
-        let cmd = "castor doctor && castor run --dir ~/code/x --ephemeral --brief \"Summarize README.md\""
+        let cmd = "castor run --dir ~/code/my-app --brief \"Summarize README.md\""
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(cmd, forType: .string)
         copiedQuickstart = true
@@ -343,15 +343,15 @@ public final class OnboardingViewModel: ObservableObject {
                 var notes: [String] = []
 
                 if doCliSymlink {
-                    await MainActor.run { self?.installStatusMessage = "Linking ~/.local/bin/castor..." }
+                    await MainActor.run { self?.installStatusMessage = "Installing CLI command..." }
                     let cliPath = try Self.installCliSymlink(to: binaryPath)
-                    notes.append("CLI linked (\(cliPath))")
+                    notes.append("CLI ready (\(cliPath))")
                 }
 
                 for agent in agentsToSetup {
-                    await MainActor.run { self?.installStatusMessage = "Configuring \(agent.rawValue)..." }
+                    await MainActor.run { self?.installStatusMessage = "Connecting \(agent.rawValue)..." }
                     _ = try AgentSetup.run(agent: agent, binaryPath: binaryPath)
-                    notes.append("Configured \(agent.rawValue)")
+                    notes.append("Connected \(agent.rawValue)")
                 }
 
                 if agentsToSetup.isEmpty {
@@ -359,12 +359,12 @@ public final class OnboardingViewModel: ObservableObject {
                 }
 
                 if doLaunchAgent {
-                    await MainActor.run { self?.installStatusMessage = "Installing LaunchAgent..." }
+                    await MainActor.run { self?.installStatusMessage = "Starting background service..." }
                     _ = try LaunchAgentManager.install(binaryPath: binaryPath)
-                    notes.append("LaunchAgent started")
+                    notes.append("Background service started")
                 }
 
-                await MainActor.run { self?.installStatusMessage = "Checking daemon health..." }
+                await MainActor.run { self?.installStatusMessage = "Verifying background service..." }
                 let health = await Self.probeDaemonHealth()
                 let localTrusted = AXIsProcessTrusted()
 
@@ -374,10 +374,10 @@ public final class OnboardingViewModel: ObservableObject {
                     self.daemonPid = health?.pid
                     self.tccTrusted = (health?.tccTrusted ?? false) || localTrusted
                     self.installDone = true
-                    if let health {
-                        notes.append("Daemon online (PID \(health.pid), TCC: \(health.tccTrusted ? "trusted" : "pending"))")
+                    if health != nil {
+                        notes.append("Service ready")
                     } else if doLaunchAgent {
-                        notes.append("LaunchAgent registered (waiting for socket)")
+                        notes.append("Service registered")
                     }
                     self.installStatusMessage = notes.joined(separator: " • ")
                     self.isInstalling = false

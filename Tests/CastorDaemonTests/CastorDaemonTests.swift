@@ -1497,6 +1497,76 @@ struct CastorDaemonTests {
         await supervisor.runWatchdogTick()
         #expect(try await store.loadSlot(accountAlias: "tester", convId: "c-hidden-retry") == nil)
     }
+
+    @Test("models.list returns cached live models, supports force refresh, and falls back to preset list")
+    func modelsListDiscoveryAndFallback() async throws {
+        let rootDir = URL(fileURLWithPath: "/tmp")
+            .appendingPathComponent("cm-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let socketURL = rootDir.appendingPathComponent("daemon.sock")
+        let store = InMemoryStore()
+        let ax = MockAXDriver(connectedFolders: [rootDir.path], activeUserAlias: "user1")
+        await ax.setAvailableModels(["Fast", "Thinking", "Pro"], current: "Pro", error: nil)
+
+        let daemon = DaemonService(
+            store: store,
+            ax: ax,
+            socketURL: socketURL,
+            supervisorConfig: fastConfig()
+        )
+        try await daemon.start()
+        defer { Task { await daemon.stop() } }
+
+        let client = try TestUnixClient(socketURL: socketURL)
+
+        // 1. Live fetch populates cache
+        let firstResp = try client.rpc(method: "models.list")
+        #expect(firstResp.error == nil)
+        let first = try #require(firstResp.result).decode(ModelListResult.self)
+        #expect(first.models == ["Fast", "Thinking", "Pro"])
+        #expect(first.currentModel == "Pro")
+        #expect(first.source == "live")
+        #expect(await ax.listModelsCallCount == 1)
+
+        // 2. Subsequent call hits cache without touching AX
+        let secondResp = try client.rpc(method: "models.list")
+        let second = try #require(secondResp.result).decode(ModelListResult.self)
+        #expect(second.models == ["Fast", "Thinking", "Pro"])
+        #expect(await ax.listModelsCallCount == 1)
+
+        // 3. Explicit refresh bypasses cache
+        await ax.setAvailableModels(["Pro", "Ultra"], current: "Ultra", error: nil)
+        let refreshResp = try client.rpc(
+            method: "models.list",
+            params: try JSONValue.encodeToValue(ModelListParams(refresh: true))
+        )
+        let refreshed = try #require(refreshResp.result).decode(ModelListResult.self)
+        #expect(refreshed.models == ["Pro", "Ultra"])
+        #expect(refreshed.currentModel == "Ultra")
+        #expect(refreshed.source == "live")
+        #expect(await ax.listModelsCallCount == 2)
+
+        // 4. Fresh daemon with failing AX falls back to default preset enum cleanly
+        let fallbackSocketURL = rootDir.appendingPathComponent("fallback.sock")
+        let failingAX = MockAXDriver(connectedFolders: [rootDir.path], activeUserAlias: "user2")
+        await failingAX.setAvailableModels([], current: "Neon", error: CastorError(code: .windowUnavailable, message: "No window"))
+        let fallbackDaemon = DaemonService(
+            store: InMemoryStore(),
+            ax: failingAX,
+            socketURL: fallbackSocketURL,
+            supervisorConfig: fastConfig()
+        )
+        try await fallbackDaemon.start()
+        defer { Task { await fallbackDaemon.stop() } }
+
+        let fallbackClient = try TestUnixClient(socketURL: fallbackSocketURL)
+        let fallbackResp = try fallbackClient.rpc(method: "models.list")
+        let fallback = try #require(fallbackResp.result).decode(ModelListResult.self)
+        #expect(fallback.source == "fallback")
+        #expect(fallback.models == ["Neon", "Pro", "Thinking", "Fast"])
+    }
 }
 
 private actor HiddenAttemptFlag {
