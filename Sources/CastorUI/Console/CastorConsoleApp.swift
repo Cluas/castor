@@ -72,17 +72,31 @@ public enum CastorConsoleApp {
 }
 
 @MainActor
-private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+private final class CastorConsoleWindow: NSWindow {
+    var onCollapseToMenuBar: (() -> Void)?
+
+    override func miniaturize(_ sender: Any?) {
+        if let onCollapseToMenuBar {
+            onCollapseToMenuBar()
+        } else {
+            super.miniaturize(sender)
+        }
+    }
+}
+
+@MainActor
+private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuDelegate {
     private let store: ConsoleStore
     private let initialTab: ConsoleStore.ConsoleTab
     private let openNewTask: Bool
 
-    private var consoleWindow: NSWindow?
+    private var consoleWindow: CastorConsoleWindow?
     private var onboardingWindow: NSWindow?
     private var floatingDragController: FloatingAccessibilityDragController?
 
     private var statusItem: NSStatusItem?
     private var statusSummaryItem: NSMenuItem?
+    private var toggleWindowItem: NSMenuItem?
 
     private var activeTaskCount: Int = 0
     private var daemonOnline: Bool = false
@@ -104,6 +118,9 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         }
         store.onOpenOnboardingRequested = { [weak self] in
             self?.showOnboardingWindow(autoOpenSettings: true)
+        }
+        store.onHideToMenuBarRequested = { [weak self] in
+            self?.hideConsoleToMenuBar()
         }
 
         store.start()
@@ -131,6 +148,14 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         floatingDragController?.stop()
         store.onboardingViewModel.stopPolling()
         store.stop()
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        if sender === consoleWindow {
+            hideConsoleToMenuBar()
+            return false
+        }
+        return true
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -166,7 +191,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             let rootView = ConsoleMainView(store: store)
                 .preferredColorScheme(.dark)
             let hosting = NSHostingController(rootView: rootView)
-            let window = NSWindow(contentViewController: hosting)
+            let window = CastorConsoleWindow(contentViewController: hosting)
             window.title = "Castor"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.titleVisibility = .hidden
@@ -179,15 +204,42 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             window.setContentSize(NSSize(width: 1060, height: 680))
             window.center()
             window.delegate = self
+            window.onCollapseToMenuBar = { [weak self] in
+                self?.hideConsoleToMenuBar()
+            }
             consoleWindow = window
         }
 
-        consoleWindow?.makeKeyAndOrderFront(nil)
+        if let window = consoleWindow {
+            window.alphaValue = 1.0
+            if window.isMiniaturized {
+                window.deminiaturize(nil)
+            }
+            window.makeKeyAndOrderFront(nil)
+        }
         NSApp.activate(ignoringOtherApps: true)
 
         Task { @MainActor [weak self] in
             await self?.store.refreshAll(quiet: true)
         }
+    }
+
+    private func hideConsoleToMenuBar() {
+        guard let window = consoleWindow, window.isVisible else {
+            updateDockPolicy()
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.14
+            window.animator().alphaValue = 0.0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.consoleWindow?.orderOut(nil)
+                self.consoleWindow?.alphaValue = 1.0
+                self.updateDockPolicy()
+            }
+        })
     }
 
     private func showOnboardingWindow(autoOpenSettings: Bool) {
@@ -274,12 +326,14 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     private func installStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            button.image = Self.makeMenuBarIconImage(preferredFileURL: store.onboardingViewModel.appBundleURL)
+            button.image = CastorIconLoader.makeMenuBarTemplateImage(pointSize: 18)
             button.imagePosition = .imageLeading
             button.toolTip = "Castor — Background Tasks for Gemini"
         }
 
         let menu = NSMenu()
+        menu.delegate = self
+
         let summaryItem = NSMenuItem(title: "Service: checking…", action: nil, keyEquivalent: "")
         summaryItem.isEnabled = false
         menu.addItem(summaryItem)
@@ -287,9 +341,10 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
 
         menu.addItem(NSMenuItem.separator())
 
-        let openItem = NSMenuItem(title: "Open Castor", action: #selector(menuOpenConsole(_:)), keyEquivalent: "")
-        openItem.target = self
-        menu.addItem(openItem)
+        let toggleItem = NSMenuItem(title: "Show Castor", action: #selector(menuToggleConsole(_:)), keyEquivalent: "")
+        toggleItem.target = self
+        menu.addItem(toggleItem)
+        self.toggleWindowItem = toggleItem
 
         let newTaskItem = NSMenuItem(title: "New Task…", action: #selector(menuNewTask(_:)), keyEquivalent: "n")
         newTaskItem.target = self
@@ -320,6 +375,11 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         updateStatusItem(activeCount: 0, daemonOnline: false, tccTrusted: AXIsProcessTrusted())
     }
 
+    func menuWillOpen(_ menu: NSMenu) {
+        let isVisible = consoleWindow?.isVisible == true
+        toggleWindowItem?.title = isVisible ? "Hide to Menu Bar" : "Show Castor"
+    }
+
     private func updateStatusItem(activeCount: Int, daemonOnline: Bool, tccTrusted: Bool) {
         self.activeTaskCount = activeCount
         self.daemonOnline = daemonOnline
@@ -334,20 +394,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         statusSummaryItem?.title = "Service: \(daemonText) · \(tccText) · \(activeCount) Active"
     }
 
-    private static func makeMenuBarIconImage(preferredFileURL: URL?) -> NSImage {
-        let base = CastorIconLoader.loadNSImage(preferredFileURL: preferredFileURL)
-        let size = NSSize(width: 18, height: 18)
-        let image = NSImage(size: size)
-        image.lockFocus()
-        let path = NSBezierPath(roundedRect: NSRect(origin: .zero, size: size), xRadius: 4.5, yRadius: 4.5)
-        path.addClip()
-        base.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1.0)
-        image.unlockFocus()
-        image.isTemplate = false
-        return image
-    }
-
-    // MARK: - Native Menu Bar (Enables ⌘C/⌘V/⌘A/⌘Z/⌘N/⌘W in Text Fields)
+    // MARK: - Native Menu Bar (Enables ⌘C/⌘V/⌘A/⌘Z/⌘N/⌘W/⌘M in Text Fields)
 
     private func installMainMenu() {
         let mainMenu = NSMenu()
@@ -368,7 +415,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         let newTaskItem = NSMenuItem(title: "New Task…", action: #selector(menuNewTask(_:)), keyEquivalent: "n")
         newTaskItem.target = self
         fileMenu.addItem(newTaskItem)
-        let closeItem = NSMenuItem(title: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let closeItem = NSMenuItem(title: "Hide to Menu Bar", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileMenu.addItem(closeItem)
         fileMenuItem.submenu = fileMenu
 
@@ -384,10 +431,30 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
 
+        let windowMenuItem = NSMenuItem()
+        mainMenu.addItem(windowMenuItem)
+        let windowMenu = NSMenu(title: "Window")
+        let hideMenuItem = NSMenuItem(title: "Hide to Menu Bar", action: #selector(menuHideToMenuBar(_:)), keyEquivalent: "m")
+        hideMenuItem.target = self
+        windowMenu.addItem(hideMenuItem)
+        windowMenuItem.submenu = windowMenu
+
         NSApp.mainMenu = mainMenu
     }
 
     // MARK: - Actions
+
+    @objc private func menuToggleConsole(_ sender: Any?) {
+        if consoleWindow?.isVisible == true {
+            hideConsoleToMenuBar()
+        } else {
+            menuOpenConsole(sender)
+        }
+    }
+
+    @objc private func menuHideToMenuBar(_ sender: Any?) {
+        hideConsoleToMenuBar()
+    }
 
     @objc private func menuOpenConsole(_ sender: Any?) {
         if AXIsProcessTrusted() {

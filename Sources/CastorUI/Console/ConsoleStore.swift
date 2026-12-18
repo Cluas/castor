@@ -112,6 +112,7 @@ public final class ConsoleStore: ObservableObject {
 
     public var onStatusSummaryChanged: ((_ activeCount: Int, _ daemonOnline: Bool, _ tccTrusted: Bool) -> Void)?
     public var onOpenOnboardingRequested: (() -> Void)?
+    public var onHideToMenuBarRequested: (() -> Void)?
 
     private var refreshTimer: Timer?
     private var subscribeTask: Task<Void, Never>?

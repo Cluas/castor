@@ -104,6 +104,23 @@ public struct ConsoleMainView: View {
                 }
 
                 Spacer()
+
+                Button {
+                    store.onHideToMenuBarRequested?()
+                } label: {
+                    Image(systemName: "menubar.arrow.up.rectangle")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(ConsolePalette.textSecondary)
+                        .frame(width: 26, height: 26)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color.white.opacity(0.06))
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .buttonStyle(.plain)
+                .help("Hide to Menu Bar (⌘M)")
             }
             .padding(.horizontal, 14)
 

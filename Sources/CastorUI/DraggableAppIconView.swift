@@ -47,6 +47,95 @@ public enum CastorIconLoader {
         }
         return NSWorkspace.shared.icon(forFile: "/Applications/Gemini.app")
     }
+
+    public static func makeMenuBarTemplateImage(pointSize: CGFloat = 18) -> NSImage {
+        let size = NSSize(width: pointSize, height: pointSize)
+        let image = NSImage(size: size, flipped: false) { rect in
+            let s = rect.width / 18.0
+            NSGraphicsContext.current?.shouldAntialias = true
+
+            // Crisp thin tilted orbital arc connecting the twin stars
+            NSGraphicsContext.saveGraphicsState()
+            let orbitTransform = NSAffineTransform()
+            orbitTransform.translateX(by: 9.0 * s, yBy: 9.0 * s)
+            orbitTransform.rotate(byDegrees: 44.0)
+            orbitTransform.concat()
+
+            let orbitPath = NSBezierPath(
+                ovalIn: NSRect(
+                    x: -5.9 * s,
+                    y: -2.05 * s,
+                    width: 11.8 * s,
+                    height: 4.1 * s
+                )
+            )
+            orbitPath.lineWidth = 0.95 * s
+            orbitPath.lineCapStyle = .round
+            NSColor.black.withAlphaComponent(0.78).setStroke()
+            orbitPath.stroke()
+            NSGraphicsContext.restoreGraphicsState()
+
+            // Generous clear halos so both 4-point stars remain sharply separated at 18pt
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current?.compositingOperation = .clear
+            NSBezierPath(
+                ovalIn: NSRect(
+                    x: (4.9 - 3.0) * s,
+                    y: (5.0 - 3.0) * s,
+                    width: 6.0 * s,
+                    height: 6.0 * s
+                )
+            ).fill()
+            NSBezierPath(
+                ovalIn: NSRect(
+                    x: (13.1 - 2.5) * s,
+                    y: (13.0 - 2.5) * s,
+                    width: 5.0 * s,
+                    height: 5.0 * s
+                )
+            ).fill()
+            NSGraphicsContext.restoreGraphicsState()
+
+            NSColor.black.setFill()
+            fourPointStarPath(center: NSPoint(x: 4.9 * s, y: 5.0 * s), outerRadius: 4.7 * s, innerRadius: 1.0 * s).fill()
+            fourPointStarPath(center: NSPoint(x: 13.1 * s, y: 13.0 * s), outerRadius: 3.8 * s, innerRadius: 0.85 * s).fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private static func fourPointStarPath(center: NSPoint, outerRadius: CGFloat, innerRadius: CGFloat) -> NSBezierPath {
+        let top = NSPoint(x: center.x, y: center.y + outerRadius)
+        let right = NSPoint(x: center.x + outerRadius, y: center.y)
+        let bottom = NSPoint(x: center.x, y: center.y - outerRadius)
+        let left = NSPoint(x: center.x - outerRadius, y: center.y)
+
+        let path = NSBezierPath()
+        path.move(to: top)
+        path.curve(
+            to: right,
+            controlPoint1: NSPoint(x: center.x + innerRadius * 0.42, y: center.y + innerRadius),
+            controlPoint2: NSPoint(x: center.x + innerRadius, y: center.y + innerRadius * 0.42)
+        )
+        path.curve(
+            to: bottom,
+            controlPoint1: NSPoint(x: center.x + innerRadius, y: center.y - innerRadius * 0.42),
+            controlPoint2: NSPoint(x: center.x + innerRadius * 0.42, y: center.y - innerRadius)
+        )
+        path.curve(
+            to: left,
+            controlPoint1: NSPoint(x: center.x - innerRadius * 0.42, y: center.y - innerRadius),
+            controlPoint2: NSPoint(x: center.x - innerRadius, y: center.y - innerRadius * 0.42)
+        )
+        path.curve(
+            to: top,
+            controlPoint1: NSPoint(x: center.x - innerRadius, y: center.y + innerRadius * 0.42),
+            controlPoint2: NSPoint(x: center.x - innerRadius * 0.42, y: center.y + innerRadius)
+        )
+        path.close()
+        return path
+    }
 }
 
 public struct DraggableAppIconView: NSViewRepresentable {
