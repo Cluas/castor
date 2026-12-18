@@ -207,9 +207,8 @@ public final actor GeminiAXDriver: AXDriving {
         return await runAXNonThrowing(priority: .high) {
             let trusted = AXPrimitives.checkAccessibilityTrustedForGemini()
             let installed = SystemWatchdog.isGeminiInstalled()
-            let app = SystemWatchdog.runningGeminiApp()
-            let running = (app != nil)
-            let pid = app?.processIdentifier
+            let pid = SystemWatchdog.runningGeminiPID()
+            let running = (pid != nil)
             let metrics = pid.flatMap { SystemWatchdog.processMetrics(pid: $0) }
             let locked = SystemWatchdog.isScreenLocked()
             let asleep = SystemWatchdog.isDisplayAsleep()
@@ -244,8 +243,8 @@ public final actor GeminiAXDriver: AXDriving {
     public func sidebarSnapshot() async throws -> [SidebarConvSnapshot] {
         try await runAX(priority: .high) {
             try Self.requireTCC()
-            let app = try Self.requireRunningGemini()
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   let mw = AXPrimitives.getMainWindow(axApp) else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏")
@@ -279,8 +278,8 @@ public final actor GeminiAXDriver: AXDriving {
 
         return try await runAX(priority: .high) {
             try Self.requireTCC()
-            let app = try Self.requireRunningGemini()
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏，无法停止会话")
@@ -366,8 +365,8 @@ public final actor GeminiAXDriver: AXDriving {
 
         return try await runAX(priority: .high) {
             try Self.requireTCC()
-            let app = try Self.requireRunningGemini()
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏")
@@ -443,8 +442,8 @@ public final actor GeminiAXDriver: AXDriving {
     public func inspectComposerDraft(includeText: Bool) async throws -> AXDraftInfo {
         try await runAX(priority: .high) {
             try Self.requireTCC()
-            let app = try Self.requireRunningGemini()
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
             guard let mw = AXPrimitives.getMainWindow(axApp) else {
                 throw Self.windowUnavailableError("未找到 Gemini 主窗口")
             }
@@ -467,8 +466,8 @@ public final actor GeminiAXDriver: AXDriving {
     public func readModel() async throws -> String? {
         try await runAX(priority: .high) {
             try Self.requireTCC()
-            let app = try Self.requireRunningGemini()
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
             guard AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口，无法读取模型档位")
             }
@@ -521,9 +520,9 @@ public final actor GeminiAXDriver: AXDriving {
                 )
             }
 
-            let app = try Self.ensureGeminiRunning()
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            let mw = try Self.ensureMainWindow(axApp, app: app)
+            let geminiPID = try Self.ensureGeminiRunning()
+            let axApp = AXUIElementCreateApplication(geminiPID)
+            let mw = try Self.ensureMainWindow(axApp, geminiPID: geminiPID)
             AXPrimitives.dismissStaleDialogs(axApp)
 
             let reuse = Self.selectReusableMountedConversation(
@@ -567,12 +566,12 @@ public final actor GeminiAXDriver: AXDriving {
 
             // Explicit new_menu path: capture desktop state and restore immediately after folder menu closes.
             let beforeIds = Set(AXPrimitives.listSidebarConversations(mw).map { $0.id })
-            let snapshot = AXPrimitives.captureDesktopSnapshot(app: app, axApp: axApp, mw: mw)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(geminiPID: geminiPID, axApp: axApp, mw: mw)
             var restored = false
             func ensureRestored() {
                 if !restored {
                     restored = true
-                    _ = AXPrimitives.restoreDesktopAfterFolderMenu(snapshot: snapshot, app: app, axApp: axApp)
+                    _ = AXPrimitives.restoreDesktopAfterFolderMenu(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
                 }
             }
             defer { ensureRestored() }
@@ -660,8 +659,8 @@ public final actor GeminiAXDriver: AXDriving {
 
         return try await runAX(priority: .low) {
             try Self.requireTCC()
-            let app = try Self.requireRunningGemini()
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏，无法续跑")
@@ -817,18 +816,18 @@ public final actor GeminiAXDriver: AXDriving {
                 )
             }
 
-            let app = try Self.ensureGeminiRunning()
-            let axApp = AXUIElementCreateApplication(app.processIdentifier)
-            let mw = try Self.ensureMainWindow(axApp, app: app)
+            let geminiPID = try Self.ensureGeminiRunning()
+            let axApp = AXUIElementCreateApplication(geminiPID)
+            let mw = try Self.ensureMainWindow(axApp, geminiPID: geminiPID)
             AXPrimitives.dismissStaleDialogs(axApp)
 
             let beforeIds = Set(AXPrimitives.listSidebarConversations(mw).map { $0.id })
-            let snapshot = AXPrimitives.captureDesktopSnapshot(app: app, axApp: axApp, mw: mw)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(geminiPID: geminiPID, axApp: axApp, mw: mw)
             var restored = false
             func ensureRestored() {
                 if !restored {
                     restored = true
-                    _ = AXPrimitives.restoreDesktopAfterFolderMenu(snapshot: snapshot, app: app, axApp: axApp)
+                    _ = AXPrimitives.restoreDesktopAfterFolderMenu(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
                 }
             }
             defer { ensureRestored() }
@@ -946,15 +945,15 @@ public final actor GeminiAXDriver: AXDriving {
     public func restartGeminiApp() async throws {
         try await runAX(priority: .low) {
             try Self.requireGeminiInstalled()
-            if let app = SystemWatchdog.runningGeminiApp() {
-                _ = app.terminate()
+            if let pid = SystemWatchdog.runningGeminiPID() {
+                _ = SystemWatchdog.terminateGeminiProcess(pid: pid, force: false)
                 let exited = AXPrimitives.waitUntil(timeoutSec: 8.0, intervalMs: 150) {
-                    SystemWatchdog.runningGeminiApp() == nil
+                    SystemWatchdog.runningGeminiPID() == nil
                 }
-                if !exited, let stillRunning = SystemWatchdog.runningGeminiApp() {
-                    _ = stillRunning.forceTerminate()
+                if !exited, let stillRunningPID = SystemWatchdog.runningGeminiPID() {
+                    _ = SystemWatchdog.terminateGeminiProcess(pid: stillRunningPID, force: true)
                     _ = AXPrimitives.waitUntil(timeoutSec: 4.0, intervalMs: 150) {
-                        SystemWatchdog.runningGeminiApp() == nil
+                        SystemWatchdog.runningGeminiPID() == nil
                     }
                 }
             }
@@ -962,7 +961,7 @@ public final actor GeminiAXDriver: AXDriving {
             // Always pass -g (background) and -j (hidden) so restarting never steals focus.
             _ = SystemWatchdog.runProcess("/usr/bin/open", ["-g", "-j", "-a", GeminiConstants.appPath])
             let launched = AXPrimitives.waitUntil(timeoutSec: AXTuning.appLaunchTimeoutSec, intervalMs: 250) {
-                SystemWatchdog.runningGeminiApp() != nil
+                SystemWatchdog.runningGeminiPID() != nil
             }
             guard launched else {
                 throw CastorError(
@@ -999,9 +998,9 @@ public final actor GeminiAXDriver: AXDriving {
         }
     }
 
-    private static func requireRunningGemini() throws -> NSRunningApplication {
+    private static func requireRunningGemini() throws -> pid_t {
         try requireGeminiInstalled()
-        guard let app = SystemWatchdog.runningGeminiApp() else {
+        guard let pid = SystemWatchdog.runningGeminiPID() else {
             throw CastorError(
                 code: .geminiNotRunning,
                 message: "Gemini.app 未运行",
@@ -1009,28 +1008,28 @@ public final actor GeminiAXDriver: AXDriving {
                 remediation: "请启动 Gemini.app 或调用后台启动。"
             )
         }
-        return app
+        return pid
     }
 
-    private static func ensureGeminiRunning() throws -> NSRunningApplication {
+    private static func ensureGeminiRunning() throws -> pid_t {
         try requireGeminiInstalled()
-        if let app = SystemWatchdog.runningGeminiApp() {
-            return app
+        if let pid = SystemWatchdog.runningGeminiPID() {
+            return pid
         }
         // Strictly background (-g) and hidden (-j) launch.
         _ = SystemWatchdog.runProcess("/usr/bin/open", ["-g", "-j", "-a", GeminiConstants.appPath])
         _ = AXPrimitives.waitUntil(timeoutSec: AXTuning.appLaunchTimeoutSec, intervalMs: 250) {
-            SystemWatchdog.runningGeminiApp() != nil
+            SystemWatchdog.runningGeminiPID() != nil
         }
         usleep(800_000)
-        guard let app = SystemWatchdog.runningGeminiApp() else {
+        guard let pid = SystemWatchdog.runningGeminiPID() else {
             throw CastorError(
                 code: .geminiNotRunning,
                 message: "无法启动或连接 /Applications/Gemini.app",
                 retryable: true
             )
         }
-        return app
+        return pid
     }
 
     private static func windowUnavailableError(_ fallback: String) -> CastorError {
@@ -1059,7 +1058,7 @@ public final actor GeminiAXDriver: AXDriving {
 
     private static func ensureMainWindow(
         _ axApp: AXUIElement,
-        app: NSRunningApplication
+        geminiPID: pid_t
     ) throws -> AXUIElement {
         if let mw = AXPrimitives.getMainWindow(axApp) { return mw }
 
@@ -1077,7 +1076,7 @@ public final actor GeminiAXDriver: AXDriving {
             }
         }
 
-        let wasHidden = app.isHidden
+        let wasHidden = SystemWatchdog.isGeminiHidden(pid: geminiPID, axApp: axApp)
         var created = false
         if let mb = AXPrimitives.asAXUIElement(AXPrimitives.axAttr(axApp, kAXMenuBarAttribute)) {
             let openTitles = Set(["打开应用", "Open App", "Open Gemini"])
@@ -1716,10 +1715,11 @@ public final actor GeminiAXDriver: AXDriving {
     ) throws -> Bool {
         try requireTCC()
         let opLabel = isDelete ? "删除" : "重命名"
-        let app = try requireRunningGemini()
+        let geminiPID = try requireRunningGemini()
+        let axApp = AXUIElementCreateApplication(geminiPID)
 
         // Guard against hidden or minimized windows to prevent macOS deferred AXSheet popups.
-        if app.isHidden {
+        if SystemWatchdog.isGeminiHidden(pid: geminiPID, axApp: axApp) {
             throw CastorError(
                 code: .windowUnavailable,
                 message: "Gemini.app 当前处于最小化或隐藏状态，跳过\(opLabel)以避免 macOS 滞后弹出 AXSheet",
@@ -1727,7 +1727,6 @@ public final actor GeminiAXDriver: AXDriving {
                 details: ["skipped_hidden": "true"]
             )
         }
-        let axApp = AXUIElementCreateApplication(app.processIdentifier)
         if let mwPre = AXPrimitives.getMainWindow(axApp),
            AXPrimitives.axBool(mwPre, kAXMinimizedAttribute) == true {
             throw CastorError(

@@ -1094,7 +1094,7 @@ public enum AXPrimitives {
     // MARK: - Desktop Snapshot & Restore (for explicit folder-menu paths only)
 
     internal static func captureDesktopSnapshot(
-        app: NSRunningApplication,
+        geminiPID: pid_t,
         axApp: AXUIElement,
         mw: AXUIElement
     ) -> DesktopSnapshot {
@@ -1102,10 +1102,10 @@ public enum AXPrimitives {
         let geminiState: String
         if axBool(mw, kAXMinimizedAttribute) == true {
             geminiState = "minimized"
-        } else if app.isHidden {
+        } else if SystemWatchdog.isGeminiHidden(pid: geminiPID, axApp: axApp) {
             geminiState = "hidden"
         } else if frontmost?.bundleIdentifier == GeminiConstants.bundleID ||
-                  frontmost?.processIdentifier == app.processIdentifier {
+                  frontmost?.processIdentifier == geminiPID {
             geminiState = "front"
         } else {
             geminiState = "behind"
@@ -1116,7 +1116,7 @@ public enum AXPrimitives {
         let prevName = frontmost?.localizedName ?? ""
         if let fm = frontmost,
            fm.bundleIdentifier != GeminiConstants.bundleID,
-           fm.processIdentifier != app.processIdentifier,
+           fm.processIdentifier != geminiPID,
            !fm.isTerminated {
             prevApp = fm
             let prevAXApp = AXUIElementCreateApplication(fm.processIdentifier)
@@ -1135,7 +1135,7 @@ public enum AXPrimitives {
     @discardableResult
     internal static func restoreDesktopAfterFolderMenu(
         snapshot: DesktopSnapshot,
-        app: NSRunningApplication,
+        geminiPID: pid_t,
         axApp: AXUIElement
     ) -> (restored: Bool, steps: [String], elapsedSec: Double) {
         let t0 = Date()
@@ -1159,7 +1159,7 @@ public enum AXPrimitives {
                 }
             case "reactivate_prev_app":
                 if let prevApp = snapshot.prevNonGeminiApp,
-                   restorePreviousNonGeminiApp(prevApp, geminiPID: app.processIdentifier) {
+                   restorePreviousNonGeminiApp(prevApp, geminiPID: geminiPID) {
                     executed.append(step)
                 }
             case "restore_prev_focus":

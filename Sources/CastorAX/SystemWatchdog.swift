@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Darwin
 import Foundation
@@ -58,12 +59,74 @@ public enum SystemWatchdog {
         return runProcess("/usr/bin/caffeinate", ["-u", "-t", "2"]) == 0
     }
 
+    public static let geminiExecutablePath = "\(GeminiConstants.appPath)/Contents/MacOS/Gemini"
+
+    public static func matchesGeminiExecutablePath(_ path: String) -> Bool {
+        path == geminiExecutablePath
+    }
+
+    private static func executablePath(for pid: pid_t) -> String? {
+        var pathBuf = [CChar](repeating: 0, count: 4096)
+        let len = proc_pidpath(pid, &pathBuf, UInt32(pathBuf.count))
+        guard len > 0 else { return nil }
+        let boundedCount = min(Int(len), pathBuf.count)
+        let nulIndex = pathBuf[..<boundedCount].firstIndex(of: 0) ?? boundedCount
+        let bytes = pathBuf[..<nulIndex].map { UInt8(bitPattern: $0) }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     public static func isGeminiInstalled() -> Bool {
         FileManager.default.fileExists(atPath: GeminiConstants.appPath)
     }
 
     public static func runningGeminiApp() -> NSRunningApplication? {
         NSRunningApplication.runningApplications(withBundleIdentifier: GeminiConstants.bundleID).first
+    }
+
+    /// Resolves the running Gemini.app PID across both Aqua and Background LaunchServices sessions.
+    public static func runningGeminiPID() -> pid_t? {
+        if let app = runningGeminiApp() {
+            return app.processIdentifier
+        }
+        let estimated = proc_listallpids(nil, 0)
+        guard estimated > 0 else { return nil }
+
+        var pids = [pid_t](repeating: 0, count: Int(estimated) + 128)
+        let bufferBytes = Int32(pids.count * MemoryLayout<pid_t>.stride)
+        let filled = proc_listallpids(&pids, bufferBytes)
+        guard filled > 0 else { return nil }
+
+        let count = min(Int(filled), pids.count)
+        for idx in 0..<count {
+            let pid = pids[idx]
+            guard pid > 0, let path = executablePath(for: pid) else { continue }
+            if matchesGeminiExecutablePath(path) {
+                return pid
+            }
+        }
+        return nil
+    }
+
+    public static func isGeminiHidden(pid: pid_t, axApp: AXUIElement? = nil) -> Bool {
+        if let app = NSRunningApplication(processIdentifier: pid) {
+            return app.isHidden
+        }
+        if let axApp {
+            return AXPrimitives.axBool(axApp, kAXHiddenAttribute) == true
+        }
+        return false
+    }
+
+    @discardableResult
+    public static func terminateGeminiProcess(pid: pid_t, force: Bool) -> Bool {
+        if let app = NSRunningApplication(processIdentifier: pid) {
+            return force ? app.forceTerminate() : app.terminate()
+        }
+        guard let path = executablePath(for: pid),
+              matchesGeminiExecutablePath(path) else {
+            return false
+        }
+        return Darwin.kill(pid, force ? SIGKILL : SIGTERM) == 0
     }
 
     /// Reads resident memory (RSS) and process start time directly via Darwin `proc_pidinfo` / `proc_pid_rusage`.

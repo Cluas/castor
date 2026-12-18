@@ -153,6 +153,12 @@ struct PrioritySchedulerAndWatchdogTests {
         #expect(SystemWatchdog.processMetrics(pid: -1) == nil)
         #expect(SystemWatchdog.processMetrics(pid: 999_999) == nil)
 
+        // Executable matching accepts main Gemini binary and rejects helper binaries.
+        #expect(SystemWatchdog.matchesGeminiExecutablePath("/Applications/Gemini.app/Contents/MacOS/Gemini"))
+        #expect(!SystemWatchdog.matchesGeminiExecutablePath("/Applications/Gemini.app/Contents/Helpers/GeminiAppLauncher.app/Contents/MacOS/GeminiAppLauncher"))
+        #expect(!SystemWatchdog.matchesGeminiExecutablePath("/Applications/Gemini.app/Contents/Helpers/crashpad_handler"))
+        #expect(!SystemWatchdog.matchesGeminiExecutablePath("/Applications/Gemini.app/Contents/PlugIns/FinderSyncExtension.appex/Contents/MacOS/FinderSyncExtension"))
+
         // Observer token lifecycle is safe and idempotent.
         let token = SystemWatchdog.observeGeminiTermination { _ in }
         token.cancel()

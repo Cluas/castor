@@ -72,7 +72,7 @@ public enum AgentSetup {
             case .antigravity:
                 let mcpConfig = home
                     .appendingPathComponent(".gemini", isDirectory: true)
-                    .appendingPathComponent("antigravity", isDirectory: true)
+                    .appendingPathComponent("config", isDirectory: true)
                     .appendingPathComponent("mcp_config.json", isDirectory: false)
                 try upsertJSONMCPServer(at: mcpConfig, binaryPath: resolvedBinary, dryRun: dryRun)
                 actions.append(AgentSetupAction(
@@ -81,16 +81,31 @@ public enum AgentSetup {
                     detail: "Configure mcpServers.castor -> \(resolvedBinary) mcp"
                 ))
 
-                let hostSkill = home
+                let agentsHostSkill = home
                     .appendingPathComponent(".agents", isDirectory: true)
                     .appendingPathComponent("skills", isDirectory: true)
                     .appendingPathComponent("castor-host", isDirectory: true)
                     .appendingPathComponent("SKILL.md", isDirectory: false)
-                if installedHostSkillPaths.insert(hostSkill.path).inserted {
-                    try installHostSkillSafely(to: hostSkill, content: hostSkillContent, home: home, dryRun: dryRun)
+                if installedHostSkillPaths.insert(agentsHostSkill.path).inserted {
+                    try installHostSkillSafely(to: agentsHostSkill, content: hostSkillContent, home: home, dryRun: dryRun)
                     actions.append(AgentSetupAction(
                         kind: "host-skill",
-                        path: hostSkill.path,
+                        path: agentsHostSkill.path,
+                        detail: "Install castor-host SKILL.md"
+                    ))
+                }
+
+                let cliHostSkill = home
+                    .appendingPathComponent(".gemini", isDirectory: true)
+                    .appendingPathComponent("antigravity-cli", isDirectory: true)
+                    .appendingPathComponent("skills", isDirectory: true)
+                    .appendingPathComponent("castor-host", isDirectory: true)
+                    .appendingPathComponent("SKILL.md", isDirectory: false)
+                if installedHostSkillPaths.insert(cliHostSkill.path).inserted {
+                    try installHostSkillSafely(to: cliHostSkill, content: hostSkillContent, home: home, dryRun: dryRun)
+                    actions.append(AgentSetupAction(
+                        kind: "host-skill",
+                        path: cliHostSkill.path,
                         detail: "Install castor-host SKILL.md"
                     ))
                 }
@@ -235,13 +250,37 @@ public enum AgentSetup {
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         var root: [String: JSONValue] = [:]
-        if fm.fileExists(atPath: url.path),
-           let data = try? Data(contentsOf: url),
-           let decoded = try? CDPCodec.decoder.decode(JSONValue.self, from: data),
-           let obj = decoded.objectValue {
-            root = obj
+        if fm.fileExists(atPath: url.path) {
+            let data = try Data(contentsOf: url)
+            if !data.isEmpty {
+                let obj: [String: JSONValue]
+                do {
+                    let decoded = try CDPCodec.decoder.decode(JSONValue.self, from: data)
+                    guard let parsed = decoded.objectValue else {
+                        throw CastorError(
+                            code: .internalError,
+                            message: "Refusing to overwrite invalid JSON config at \(url.path)"
+                        )
+                    }
+                    obj = parsed
+                } catch let err as CastorError {
+                    throw err
+                } catch {
+                    throw CastorError(
+                        code: .internalError,
+                        message: "Refusing to overwrite invalid JSON config at \(url.path)"
+                    )
+                }
+                root = obj
+            }
         }
 
+        if let existingServers = root["mcpServers"], existingServers.objectValue == nil {
+            throw CastorError(
+                code: .internalError,
+                message: "Refusing to overwrite non-object mcpServers in \(url.path)"
+            )
+        }
         var servers = root["mcpServers"]?.objectValue ?? [:]
         servers["castor"] = .object([
             "command": .string(binaryPath),

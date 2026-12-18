@@ -39,6 +39,8 @@ public enum LaunchAgentManager {
             <true/>
             <key>KeepAlive</key>
             <true/>
+            <key>LimitLoadToSessionType</key>
+            <string>Aqua</string>
         \(envBlock)    <key>StandardOutPath</key>
             <string>\(escapeXML(stdoutLog))</string>
             <key>StandardErrorPath</key>

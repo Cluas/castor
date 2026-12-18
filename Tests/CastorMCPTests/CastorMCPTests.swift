@@ -752,10 +752,23 @@ struct CLISetupTests {
         #expect(realPlan.dryRun == false)
         #expect(FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".gemini/config/skills/castor-worker/SKILL.md").path))
         #expect(!FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".gemini/config/skills/castor-host").path))
+        #expect(FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".gemini/config/mcp_config.json").path))
+        #expect(FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".gemini/antigravity-cli/skills/castor-host/SKILL.md").path))
         #expect(FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".agents/skills/castor-host/SKILL.md").path))
         #expect(FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".codex/config.toml").path))
         #expect(FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".claude.json").path))
         #expect(FileManager.default.fileExists(atPath: tempHome.appendingPathComponent(".cursor/mcp.json").path))
+
+        // Fail-closed: corrupt JSON config throws without overwriting original file
+        let corruptHome = FileManager.default.temporaryDirectory.appendingPathComponent("castor-corrupt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: corruptHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: corruptHome) }
+        let brokenClaude = corruptHome.appendingPathComponent(".claude.json", isDirectory: false)
+        try "{broken".write(to: brokenClaude, atomically: true, encoding: .utf8)
+        #expect(throws: Error.self) {
+            _ = try AgentSetup.run(agent: .claude, binaryPath: "/usr/local/bin/castor", home: corruptHome, dryRun: false)
+        }
+        #expect(try String(contentsOf: brokenClaude, encoding: .utf8) == "{broken")
     }
 
     @Test("LaunchAgentManager plist XML contains label and daemon argument")
@@ -765,5 +778,7 @@ struct CLISetupTests {
         #expect(xml.contains("<string>/usr/local/bin/castor</string>"))
         #expect(xml.contains("<string>daemon</string>"))
         #expect(xml.contains("<key>KeepAlive</key>"))
+        #expect(xml.contains("<key>LimitLoadToSessionType</key>"))
+        #expect(xml.contains("<string>Aqua</string>"))
     }
 }
