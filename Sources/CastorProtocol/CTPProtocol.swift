@@ -247,12 +247,17 @@ public struct CTPDoneReceipt: Codable, Sendable, Equatable {
         self.nonce = try container.decode(String.self, forKey: .nonce)
         self.status = try container.decode(CTPDoneStatus.self, forKey: .status)
 
-        let rawSummary =
-            (try? container.decodeIfPresent(String.self, forKey: .summary))
-            ?? (try? fallbackContainer.decodeIfPresent(String.self, forKey: .message))
-            ?? (try? fallbackContainer.decodeIfPresent(String.self, forKey: .result))
-            ?? (try? fallbackContainer.decodeIfPresent(String.self, forKey: .verdict))
-        self.summary = rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var rawSummary: String? = try? container.decodeIfPresent(String.self, forKey: .summary)
+        if rawSummary == nil {
+            rawSummary = try? fallbackContainer.decodeIfPresent(String.self, forKey: .message)
+        }
+        if rawSummary == nil {
+            rawSummary = try? fallbackContainer.decodeIfPresent(String.self, forKey: .result)
+        }
+        if rawSummary == nil {
+            rawSummary = try? fallbackContainer.decodeIfPresent(String.self, forKey: .verdict)
+        }
+        self.summary = rawSummary?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines) ?? ""
 
         self.changedFiles = try? container.decodeIfPresent([String].self, forKey: .changedFiles)
         self.checks = try? container.decodeIfPresent([CTPCheckResult].self, forKey: .checks)
