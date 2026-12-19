@@ -441,15 +441,7 @@ public final class OnboardingViewModel: ObservableObject {
     }
 
     private nonisolated static func installWorkerSkillOnly() throws {
-        let fm = FileManager.default
-        let workerDest = fm.homeDirectoryForCurrentUser
-            .appendingPathComponent(".gemini/config/skills/castor-worker/SKILL.md", isDirectory: false)
-        try fm.createDirectory(at: workerDest.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let resURL = Bundle.main.resourceURL?
-            .appendingPathComponent("skills/castor-worker/SKILL.md", isDirectory: false),
-           let content = try? String(contentsOf: resURL, encoding: .utf8), !content.isEmpty {
-            try content.write(to: workerDest, atomically: true, encoding: .utf8)
-        }
+        _ = try AgentSetup.ensureWorkerSkillInstalled()
     }
 
     private nonisolated static func probeDaemonHealth() async -> DaemonHealthResult? {

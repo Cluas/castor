@@ -10,6 +10,10 @@ public struct CTPTaskManifest: Codable, Sendable, Equatable {
     public var timeoutSec: Double
     public var model: String?
     public var isFollowup: Bool
+    public var briefFile: String?
+    public var resultFile: String?
+    public var doneFile: String?
+    public var instructions: String?
 
     enum CodingKeys: String, CodingKey {
         case `protocol`
@@ -21,6 +25,10 @@ public struct CTPTaskManifest: Codable, Sendable, Equatable {
         case timeoutSec = "timeout_sec"
         case model
         case isFollowup = "is_followup"
+        case briefFile = "brief_file"
+        case resultFile = "result_file"
+        case doneFile = "done_file"
+        case instructions
     }
 
     public init(
@@ -32,7 +40,11 @@ public struct CTPTaskManifest: Codable, Sendable, Equatable {
         createdAt: Date = Date(),
         timeoutSec: Double,
         model: String? = nil,
-        isFollowup: Bool = false
+        isFollowup: Bool = false,
+        briefFile: String? = nil,
+        resultFile: String? = nil,
+        doneFile: String? = nil,
+        instructions: String? = nil
     ) {
         self.`protocol` = `protocol`
         self.taskId = taskId
@@ -43,6 +55,10 @@ public struct CTPTaskManifest: Codable, Sendable, Equatable {
         self.timeoutSec = timeoutSec
         self.model = model
         self.isFollowup = isFollowup
+        self.briefFile = briefFile
+        self.resultFile = resultFile
+        self.doneFile = doneFile
+        self.instructions = instructions
     }
 }
 
@@ -140,6 +156,27 @@ public enum CTPDoneStatus: String, Codable, Sendable {
     case partial
     case blocked
     case needsInput = "needs_input"
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        let normalized = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch normalized {
+        case "ok", "done", "completed", "complete", "success", "succeeded", "finished", "pass", "passed":
+            self = .ok
+        case "partial", "incomplete", "warn", "warning":
+            self = .partial
+        case "blocked", "block":
+            self = .blocked
+        case "needs_input", "needsinput", "needs-input", "needs_attention", "waiting_input", "input_required":
+            self = .needsInput
+        default:
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported CTP/1 done status '\(raw)'"
+            )
+        }
+    }
 }
 
 public struct CTPDoneReceipt: Codable, Sendable, Equatable {
@@ -163,6 +200,13 @@ public struct CTPDoneReceipt: Codable, Sendable, Equatable {
         case blocked
     }
 
+    private enum FallbackKeys: String, CodingKey {
+        case taskId
+        case message
+        case result
+        case verdict
+    }
+
     public init(
         `protocol`: String = CTPWire.protocolVersion,
         taskId: String,
@@ -182,6 +226,38 @@ public struct CTPDoneReceipt: Codable, Sendable, Equatable {
         self.checks = checks
         self.blocked = blocked
     }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallbackContainer = try decoder.container(keyedBy: FallbackKeys.self)
+
+        if let rawProto = try container.decodeIfPresent(String.self, forKey: .protocol) {
+            let trimmedProto = rawProto.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.`protocol` = trimmedProto.isEmpty ? CTPWire.protocolVersion : trimmedProto
+        } else {
+            self.`protocol` = CTPWire.protocolVersion
+        }
+
+        if let primaryTaskId = try container.decodeIfPresent(String.self, forKey: .taskId) {
+            self.taskId = primaryTaskId
+        } else {
+            self.taskId = try fallbackContainer.decode(String.self, forKey: .taskId)
+        }
+
+        self.nonce = try container.decode(String.self, forKey: .nonce)
+        self.status = try container.decode(CTPDoneStatus.self, forKey: .status)
+
+        let rawSummary =
+            (try? container.decodeIfPresent(String.self, forKey: .summary))
+            ?? (try? fallbackContainer.decodeIfPresent(String.self, forKey: .message))
+            ?? (try? fallbackContainer.decodeIfPresent(String.self, forKey: .result))
+            ?? (try? fallbackContainer.decodeIfPresent(String.self, forKey: .verdict))
+        self.summary = rawSummary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        self.changedFiles = try? container.decodeIfPresent([String].self, forKey: .changedFiles)
+        self.checks = try? container.decodeIfPresent([CTPCheckResult].self, forKey: .checks)
+        self.blocked = try? container.decodeIfPresent(CTPBlocker.self, forKey: .blocked)
+    }
 }
 
 public enum CTPWire {
@@ -198,5 +274,23 @@ public enum CTPWire {
 
     public static func nudgeReceiptPrompt(relDoneJson: String, taskId: String, nonce: String) -> String {
         return "CTP/1 nudge=\(relDoneJson) task_id=\(taskId) nonce=\(nonce)"
+    }
+
+    public static func nudgeReceiptPrompt(
+        relDoneJson: String,
+        relResultMd: String,
+        taskId: String,
+        nonce: String,
+        rejectionReason: String? = nil
+    ) -> String {
+        let header = nudgeReceiptPrompt(relDoneJson: relDoneJson, taskId: taskId, nonce: nonce)
+        let cleanedReason = rejectionReason?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reasonClause: String
+        if let cleanedReason, !cleanedReason.isEmpty {
+            reasonClause = "Previous done.json was rejected (\(cleanedReason)). "
+        } else {
+            reasonClause = ""
+        }
+        return "\(header)\n\(reasonClause)Write your clean Markdown report to \(relResultMd), then overwrite \(relDoneJson) with exact JSON: {\"protocol\":\"ctp/1\",\"task_id\":\"\(taskId)\",\"nonce\":\"\(nonce)\",\"status\":\"ok\",\"summary\":\"1-2 sentence summary\"} (status: ok|partial|blocked|needs_input)."
     }
 }

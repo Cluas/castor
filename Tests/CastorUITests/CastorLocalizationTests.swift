@@ -54,5 +54,24 @@ struct CastorLocalizationTests {
         #expect(ConsoleDisplayFormatter.shortSessionLabel("sidebar.conversation.c_01JCASTOR992") == "会话 #TOR992")
         #expect(ConsoleDurationFormatter.format(seconds: 75) == "1分15秒")
         #expect(ConsoleStore.ConsoleTab.integrations.title == "系统集成")
+
+        let missingEvent = TaskEventRecord(
+            taskId: "t-1",
+            ts: Date(),
+            eventType: "phase.failed",
+            message: "Conversation c_abc became idle without done.json or result.md after nudge"
+        )
+        let invalidEvent = TaskEventRecord(
+            taskId: "t-1",
+            ts: Date(),
+            eventType: "phase.failed",
+            message: "Conversation c_abc became idle with invalid done.json after nudge: Nonce mismatch"
+        )
+        #expect(ConsoleDisplayFormatter.friendlyEvent(missingEvent).message.contains("未生成任务结果文件"))
+        #expect(ConsoleDisplayFormatter.friendlyEvent(invalidEvent).message.contains("完成回执格式无效（Nonce mismatch）"))
+
+        CastorLocalization.setTransientLanguage(.en)
+        #expect(ConsoleDisplayFormatter.friendlyEvent(missingEvent).message.contains("without writing task output files"))
+        #expect(ConsoleDisplayFormatter.friendlyEvent(invalidEvent).message.contains("invalid completion receipt (Nonce mismatch)"))
     }
 }

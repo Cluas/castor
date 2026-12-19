@@ -583,7 +583,23 @@ internal enum ConsoleDisplayFormatter {
             return FriendlyTimelineEvent(ts: event.ts, badge: L("Completed", zh: "已完成"), tint: ConsolePalette.emerald, message: msg.isEmpty ? L("Task completed", zh: "任务已完成") : msg, isInternal: false)
 
         case "phase.failed", "failed":
-            return FriendlyTimelineEvent(ts: event.ts, badge: L("Failed", zh: "失败"), tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? L("Task failed", zh: "任务执行失败") : rawMessage), isInternal: false)
+            let invalidMarker = "became idle with invalid done.json after nudge:"
+            let msg: String
+            if rawMessage.contains("became idle without done.json or result.md after nudge") {
+                msg = L(
+                    "Gemini finished without writing task output files. Open the chat in Gemini or run again.",
+                    zh: "Gemini 已结束运行，但未生成任务结果文件。可打开 Gemini 会话查看回复，或点击「重新运行」。"
+                )
+            } else if let range = rawMessage.range(of: invalidMarker) {
+                let detail = String(rawMessage[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                msg = L(
+                    "Gemini wrote an invalid completion receipt (\(detail.isEmpty ? "malformed JSON" : detail))",
+                    zh: "Gemini 写入的完成回执格式无效（\(detail.isEmpty ? "JSON 格式错误" : detail)）"
+                )
+            } else {
+                msg = sanitize(rawMessage.isEmpty ? L("Task failed", zh: "任务执行失败") : rawMessage)
+            }
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Failed", zh: "失败"), tint: ConsolePalette.coral, message: msg, isInternal: false)
 
         case "phase.timeout", "timeout":
             return FriendlyTimelineEvent(ts: event.ts, badge: L("Timed Out", zh: "已超时"), tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? L("Task reached its time limit", zh: "任务达到超时时间限制") : rawMessage), isInternal: false)

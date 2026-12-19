@@ -123,6 +123,8 @@ func runDoctor(dryRun: Bool, json: Bool) async -> Int32 {
     let sock = CastorPaths.socketPath()
     let db = CastorPaths.dbPath()
     let plist = CastorPaths.launchAgentPath()
+    let workerSkill = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".gemini/config/skills/castor-worker/SKILL.md", isDirectory: false)
     let fm = FileManager.default
 
     var checks: [String: JSONValue] = [
@@ -133,6 +135,8 @@ func runDoctor(dryRun: Bool, json: Bool) async -> Int32 {
         "db_exists": .bool(fm.fileExists(atPath: db.path)),
         "launch_agent_plist": .string(plist.path),
         "launch_agent_installed": .bool(fm.fileExists(atPath: plist.path)),
+        "worker_skill_path": .string(workerSkill.path),
+        "worker_skill_installed": .bool(fm.fileExists(atPath: workerSkill.path)),
         "gemini_app_installed": .bool(fm.fileExists(atPath: "/Applications/Gemini.app")),
         "dry_run": .bool(dryRun),
     ]
@@ -176,6 +180,7 @@ func runDoctor(dryRun: Bool, json: Bool) async -> Int32 {
     print("  Socket:             \(sock.path) (\(fm.fileExists(atPath: sock.path) ? "present" : "missing"))")
     print("  Database:           \(db.path) (\(fm.fileExists(atPath: db.path) ? "present" : "missing"))")
     print("  LaunchAgent plist:  \(plist.path) (\(fm.fileExists(atPath: plist.path) ? "installed" : "not installed"))")
+    print("  Worker SKILL.md:    \(workerSkill.path) (\(fm.fileExists(atPath: workerSkill.path) ? "installed" : "MISSING — run `castor install-daemon`"))")
     print("  Gemini.app:         \(fm.fileExists(atPath: "/Applications/Gemini.app") ? "installed" : "NOT FOUND at /Applications/Gemini.app")")
     if dryRun {
         print("  Daemon health:      [dry-run skipped]")
@@ -229,6 +234,7 @@ func runCLI(args: [String]) async -> Int32 {
 
         case .daemon(let socketPath, let dbPath):
             try CastorPaths.ensureHomeDirectories()
+            _ = try? AgentSetup.ensureWorkerSkillInstalled()
             let resolvedDB = dbPath.map { URL(fileURLWithPath: CastorPaths.canonicalPath($0)) } ?? CastorPaths.dbPath()
             let resolvedSocket = socketPath.map { URL(fileURLWithPath: CastorPaths.canonicalPath($0)) } ?? CastorPaths.socketPath()
             let store = try SQLiteStore(dbPath: resolvedDB)

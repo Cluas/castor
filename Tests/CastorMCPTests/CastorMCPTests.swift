@@ -799,6 +799,14 @@ struct CLISetupTests {
             _ = try AgentSetup.run(agent: .claude, binaryPath: "/usr/local/bin/castor", home: corruptHome, dryRun: false)
         }
         #expect(try String(contentsOf: brokenClaude, encoding: .utf8) == "{broken")
+
+        // Standalone ensureWorkerSkillInstalled works even without configuring any editor
+        let workerOnlyHome = FileManager.default.temporaryDirectory.appendingPathComponent("castor-worker-only-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: workerOnlyHome) }
+        let workerDest = try AgentSetup.ensureWorkerSkillInstalled(home: workerOnlyHome)
+        let workerText = try String(contentsOf: workerDest, encoding: .utf8)
+        #expect(workerText.contains("castor-worker"))
+        #expect(workerText.contains("done.json"))
     }
 
     @Test("LaunchAgentManager plist XML contains label and daemon argument")

@@ -61,11 +61,6 @@ public enum AgentSetup {
             sourceDir: skillsSourceDir,
             fallback: Self.defaultHostSkillMarkdown
         )
-        let workerSkillContent = loadSkillContent(
-            skillName: "castor-worker",
-            sourceDir: skillsSourceDir,
-            fallback: Self.defaultWorkerSkillMarkdown
-        )
 
         for target in targets {
             switch target {
@@ -189,17 +184,11 @@ public enum AgentSetup {
         }
 
         // Always install castor-worker skill into ~/.gemini/config/skills/castor-worker/SKILL.md
-        let workerSkill = home
-            .appendingPathComponent(".gemini", isDirectory: true)
-            .appendingPathComponent("config", isDirectory: true)
-            .appendingPathComponent("skills", isDirectory: true)
-            .appendingPathComponent("castor-worker", isDirectory: true)
-            .appendingPathComponent("SKILL.md", isDirectory: false)
-
-        if !dryRun {
-            try FileManager.default.createDirectory(at: workerSkill.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try workerSkillContent.write(to: workerSkill, atomically: true, encoding: .utf8)
-        }
+        let workerSkill = try ensureWorkerSkillInstalled(
+            home: home,
+            skillsSourceDir: skillsSourceDir,
+            dryRun: dryRun
+        )
         actions.append(AgentSetupAction(
             kind: "worker-skill",
             path: workerSkill.path,
@@ -222,6 +211,34 @@ public enum AgentSetup {
             actions: actions,
             warnings: warnings
         )
+    }
+
+    @discardableResult
+    public static func ensureWorkerSkillInstalled(
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        skillsSourceDir: URL? = nil,
+        dryRun: Bool = false
+    ) throws -> URL {
+        let workerSkill = home
+            .appendingPathComponent(".gemini", isDirectory: true)
+            .appendingPathComponent("config", isDirectory: true)
+            .appendingPathComponent("skills", isDirectory: true)
+            .appendingPathComponent("castor-worker", isDirectory: true)
+            .appendingPathComponent("SKILL.md", isDirectory: false)
+
+        if !dryRun {
+            let content = loadSkillContent(
+                skillName: "castor-worker",
+                sourceDir: skillsSourceDir,
+                fallback: Self.defaultWorkerSkillMarkdown
+            )
+            try FileManager.default.createDirectory(
+                at: workerSkill.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try content.write(to: workerSkill, atomically: true, encoding: .utf8)
+        }
+        return workerSkill
     }
 
     // MARK: - Helpers
@@ -365,6 +382,11 @@ public enum AgentSetup {
     description: CTP/1 file-mailbox protocol instructions for Gemini.app Task mode workers.
     ---
     # Castor Worker Skill (CTP/1)
-    When receiving `CTP/1 task=<path> nonce=<nonce>`, read `task.json` and `brief.md`, write clean human-readable Markdown to `result.md` (without `CTP/1` or internal IDs in headings), and atomically write `done.json` with matching `task_id` and `nonce`.
+    When receiving `CTP/1 task=<path> nonce=<nonce>` (or `followup=` / `nudge=`):
+    1. Read `task.json` and `brief.md` in that directory (plus `inbox.jsonl` if present).
+    2. Write clear, human-readable Markdown to `result.md` (without `CTP/1`, `nonce`, or internal IDs in headings).
+    3. Atomically write `done.json` (`done.json.tmp` -> `done.json`) with exact fields:
+       `{"protocol":"ctp/1","task_id":"<task_id>","nonce":"<nonce>","status":"ok","summary":"1-2 sentence summary"}`
+       Allowed `status` values: `ok`, `partial`, `blocked`, `needs_input`.
     """
 }

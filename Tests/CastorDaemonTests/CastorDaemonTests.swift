@@ -260,10 +260,12 @@ struct CastorDaemonTests {
         #expect(finalDetail.receipt == nil) // Bad-nonce done.json still NOT trusted
         #expect(finalDetail.resultText?.contains("Fallback Report") == true)
 
-        // Verify exactly ONE nudge prompt was sent via CTPWire.nudgeReceiptPrompt
+        // Verify self-contained nudge prompt includes header, rejection reason, and JSON guidance
         let continues = await ax.continueCalls
         #expect(continues.count == 1)
-        #expect(continues[0].prompt == "CTP/1 nudge=.castor/tasks/\(task.taskId)/done.json task_id=\(task.taskId) nonce=\(task.nonce)")
+        #expect(continues[0].prompt.hasPrefix("CTP/1 nudge=.castor/tasks/\(task.taskId)/done.json task_id=\(task.taskId) nonce=\(task.nonce)"))
+        #expect(continues[0].prompt.contains("Nonce mismatch"))
+        #expect(continues[0].prompt.contains(".castor/tasks/\(task.taskId)/result.md"))
     }
 
     // MARK: - 3. Followup & Mid-task Steer writing inbox.jsonl
@@ -929,7 +931,8 @@ struct CastorDaemonTests {
         #expect(detail.receipt?.summary == "Wrote done.json after nudge")
         let continues = await ax.continueCalls
         #expect(continues.count == 1)
-        #expect(continues[0].prompt == "CTP/1 nudge=services/api/.castor/tasks/\(taskId)/done.json task_id=\(taskId) nonce=\(nonce)")
+        #expect(continues[0].prompt.hasPrefix("CTP/1 nudge=services/api/.castor/tasks/\(taskId)/done.json task_id=\(taskId) nonce=\(nonce)"))
+        #expect(continues[0].prompt.contains("services/api/.castor/tasks/\(taskId)/result.md"))
     }
 
     // MARK: - 12. Real SQLiteStore + DaemonService 20-task concurrent integration test
@@ -1566,6 +1569,99 @@ struct CastorDaemonTests {
         let fallback = try #require(fallbackResp.result).decode(ModelListResult.self)
         #expect(fallback.source == "fallback")
         #expect(fallback.models == ["Neon", "Pro", "Thinking", "Fast"])
+    }
+
+    @Test("done.json with status='done' and extra keys completes without nudge")
+    func tolerantDoneStatusCompletesTaskWithoutNudge() async throws {
+        let projectDir = try makeTempTestDir(prefix: "tolerant")
+        defer { try? FileManager.default.removeItem(at: projectDir) }
+
+        let store = InMemoryStore()
+        let ax = MockAXDriver(connectedFolders: [projectDir.path])
+        let supervisor = TaskSupervisor(store: store, ax: ax, config: fastConfig())
+        await supervisor.start()
+        defer { Task { await supervisor.stop() } }
+
+        let task = try await supervisor.submit(TaskSubmitParams(
+            dir: projectDir.path,
+            briefText: "Run tolerant receipt check"
+        )).task
+
+        let taskJsonData = try Data(contentsOf: URL(fileURLWithPath: task.mailboxDir).appendingPathComponent("task.json"))
+        let manifest = try CDPCodec.decoder.decode(CTPTaskManifest.self, from: taskJsonData)
+        #expect(manifest.resultFile == "result.md")
+        #expect(manifest.doneFile == "done.json")
+        #expect(manifest.instructions?.contains(task.nonce) == true)
+
+        let rawDone = """
+        {
+          "protocol": "CTP/1",
+          "task_id": "\(task.taskId)",
+          "nonce": "\(task.nonce)",
+          "status": "done",
+          "verdict": "Go",
+          "summary": "Completed with status=done"
+        }
+        """
+        try Data(rawDone.utf8).write(
+            to: URL(fileURLWithPath: task.mailboxDir).appendingPathComponent("done.json"),
+            options: .atomic
+        )
+
+        let finished = await waitUntil(timeoutSec: 2.0) {
+            (try? await supervisor.get(TaskGetParams(taskId: task.taskId)).task.phase) == .done
+        }
+        #expect(finished)
+        let detail = try await supervisor.get(TaskGetParams(taskId: task.taskId))
+        #expect(detail.task.summary == "Completed with status=done")
+        #expect(await ax.continueCalls.isEmpty)
+    }
+
+    @Test("Corrupt done.json surfaces invalid-receipt rejection and diagnostic failure message")
+    func corruptDoneJsonDiagnostics() async throws {
+        let projectDir = try makeTempTestDir(prefix: "corrupt")
+        defer { try? FileManager.default.removeItem(at: projectDir) }
+
+        let store = InMemoryStore()
+        let ax = MockAXDriver(connectedFolders: [projectDir.path])
+        await ax.setOnContinueHook { call in
+            AXContinueResult(convId: call.convId, sent: true)
+        }
+        let supervisor = TaskSupervisor(store: store, ax: ax, config: fastConfig())
+        await supervisor.start()
+        defer { Task { await supervisor.stop() } }
+
+        let task = try await supervisor.submit(TaskSubmitParams(
+            dir: projectDir.path,
+            briefText: "Produce broken done.json"
+        )).task
+        let convId = try #require(task.convId)
+
+        try Data("{not-json".utf8).write(
+            to: URL(fileURLWithPath: task.mailboxDir).appendingPathComponent("done.json"),
+            options: .atomic
+        )
+
+        await ax.setSidebarConv(SidebarConvSnapshot(
+            convId: convId,
+            titleDesc: "Corrupt",
+            isBusy: false,
+            needsAttention: false,
+            isSelected: true
+        ))
+
+        let failed = await waitUntil(timeoutSec: 3.0) {
+            (try? await supervisor.get(TaskGetParams(taskId: task.taskId)).task.phase) == .failed
+        }
+        #expect(failed)
+
+        let continues = await ax.continueCalls
+        #expect(continues.count == 1)
+        #expect(continues[0].prompt.contains("Previous done.json was rejected"))
+
+        let detail = try await supervisor.get(TaskGetParams(taskId: task.taskId))
+        #expect(detail.task.error?.message.contains("invalid done.json after nudge:") == true)
+        #expect(detail.events.contains(where: { $0.eventType == "ctp.receipt_rejected" }))
     }
 }
 

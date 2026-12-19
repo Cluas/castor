@@ -1118,15 +1118,28 @@ public actor TaskSupervisor {
         guard let latestCtx = activeTasks[taskId], !latestCtx.task.phase.isTerminal else { return }
 
         // Check validated done.json first
-        if case .valid(let receipt) = latestCtx.watcher.readValidatedReceipt() {
+        let receiptCheck = latestCtx.watcher.readValidatedReceipt()
+        if case .valid(let receipt) = receiptCheck {
             await completeWithReceipt(taskId: taskId, receipt: receipt)
             return
         }
 
+        let rejectionReason: String? = {
+            switch receiptCheck {
+            case .invalidJSON(let reason), .mismatch(let reason):
+                return reason
+            case .missing, .valid:
+                return nil
+            }
+        }()
+
         let resultMarkdown = latestCtx.watcher.readResultMarkdown()
 
-        // If we haven't nudged yet: send ONE nudge for missing done.json
+        // If we haven't nudged yet: send ONE self-contained nudge for missing/invalid done.json
         if !latestCtx.nudged {
+            if let rejectionReason {
+                await handleReceiptRejected(taskId: taskId, reason: rejectionReason)
+            }
             var mutableCtx = latestCtx
             mutableCtx.nudged = true
             mutableCtx.nudgedAt = now
@@ -1135,8 +1148,10 @@ public actor TaskSupervisor {
             if mutableCtx.task.continueCount < config.maxContinueAttempts {
                 let nudgePrompt = CTPWire.nudgeReceiptPrompt(
                     relDoneJson: mutableCtx.mailbox.relDoneJson,
+                    relResultMd: mutableCtx.mailbox.relResultMd,
                     taskId: mutableCtx.task.taskId,
-                    nonce: mutableCtx.task.nonce
+                    nonce: mutableCtx.task.nonce,
+                    rejectionReason: rejectionReason
                 )
                 do {
                     let res = try await ax.continueConv(
@@ -1210,14 +1225,27 @@ public actor TaskSupervisor {
             return
         }
 
-        // Neither done.json nor result.md after nudge + grace period
+        // Neither valid done.json nor result.md after nudge + grace period
         let nudgeAnchor = latestCtx.nudgedAt ?? idleSince
         if now.timeIntervalSince(nudgeAnchor) >= config.nudgeGraceSec {
-            let err = CastorError(
-                code: .convUnhealthy,
-                message: "Conversation \(convId) became idle without done.json or result.md after nudge",
-                retryable: false
-            )
+            let finalCheck = latestCtx.watcher.readValidatedReceipt()
+            let err: CastorError
+            switch finalCheck {
+            case .invalidJSON(let reason), .mismatch(let reason):
+                err = CastorError(
+                    code: .convUnhealthy,
+                    message: "Conversation \(convId) became idle with invalid done.json after nudge: \(reason)",
+                    retryable: false,
+                    remediation: "Inspect \(latestCtx.mailbox.doneURL.path) or run the task again."
+                )
+            case .missing, .valid:
+                err = CastorError(
+                    code: .convUnhealthy,
+                    message: "Conversation \(convId) became idle without done.json or result.md after nudge",
+                    retryable: false,
+                    remediation: "Run `castor doctor` to verify ~/.gemini/config/skills/castor-worker/SKILL.md is installed, or check the Gemini chat."
+                )
+            }
             await transitionTask(taskId, to: .failed, error: err, message: err.message, releaseSlot: true)
         }
     }
@@ -1322,13 +1350,26 @@ public actor TaskSupervisor {
             ))
         }
 
+        var resolvedSummary = receipt.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if resolvedSummary.isEmpty {
+            if let resultText = ctx.watcher.readResultMarkdown() {
+                let firstLine = resultText
+                    .split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first(where: { !$0.isEmpty })
+                resolvedSummary = firstLine.map { String($0.prefix(240)) } ?? "Completed"
+            } else {
+                resolvedSummary = "Completed"
+            }
+        }
+
         await transitionTask(
             taskId,
             to: targetPhase,
-            summary: receipt.summary,
+            summary: resolvedSummary,
             protocolFallback: false,
             blocked: receipt.blocked,
-            message: receipt.summary,
+            message: resolvedSummary,
             releaseSlot: true
         )
     }

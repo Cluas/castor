@@ -14,6 +14,7 @@ public struct MailboxPaths: Sendable, Equatable {
     public let doneURL: URL
     public let relTaskJson: String
     public let relInboxJsonl: String
+    public let relResultMd: String
     public let relDoneJson: String
 
     public init(
@@ -26,6 +27,7 @@ public struct MailboxPaths: Sendable, Equatable {
         doneURL: URL,
         relTaskJson: String,
         relInboxJsonl: String,
+        relResultMd: String? = nil,
         relDoneJson: String
     ) {
         self.mailboxDir = mailboxDir
@@ -37,6 +39,13 @@ public struct MailboxPaths: Sendable, Equatable {
         self.doneURL = doneURL
         self.relTaskJson = relTaskJson
         self.relInboxJsonl = relInboxJsonl
+        if let relResultMd {
+            self.relResultMd = relResultMd
+        } else {
+            self.relResultMd = relDoneJson.hasSuffix("/done.json")
+                ? String(relDoneJson.dropLast("done.json".count)) + "result.md"
+                : "result.md"
+        }
         self.relDoneJson = relDoneJson
     }
 }
@@ -141,6 +150,7 @@ public final class MailboxWatcher: @unchecked Sendable {
             doneURL: dir.appendingPathComponent("done.json", isDirectory: false),
             relTaskJson: relativePath(projectDir: projectDir, mountDir: mountDir, taskId: taskId, filename: "task.json"),
             relInboxJsonl: relativePath(projectDir: projectDir, mountDir: mountDir, taskId: taskId, filename: "inbox.jsonl"),
+            relResultMd: relativePath(projectDir: projectDir, mountDir: mountDir, taskId: taskId, filename: "result.md"),
             relDoneJson: relativePath(projectDir: projectDir, mountDir: mountDir, taskId: taskId, filename: "done.json")
         )
     }
@@ -163,6 +173,7 @@ public final class MailboxWatcher: @unchecked Sendable {
         let fm = FileManager.default
         try fm.createDirectory(at: paths.mailboxDir, withIntermediateDirectories: true)
 
+        let instructions = "Read brief.md in this directory and execute the task. Write a clear, human-readable Markdown report (without CTP/1 headers or internal IDs) to result.md, then atomically write done.json with exact JSON: {\"protocol\":\"ctp/1\",\"task_id\":\"\(taskId)\",\"nonce\":\"\(nonce)\",\"status\":\"ok\",\"summary\":\"1-2 sentence summary\"} (allowed status: ok, partial, blocked, needs_input)."
         let manifest = CTPTaskManifest(
             protocol: CTPWire.protocolVersion,
             taskId: taskId,
@@ -172,7 +183,11 @@ public final class MailboxWatcher: @unchecked Sendable {
             createdAt: createdAt,
             timeoutSec: timeoutSec,
             model: model,
-            isFollowup: isFollowup
+            isFollowup: isFollowup,
+            briefFile: "brief.md",
+            resultFile: "result.md",
+            doneFile: "done.json",
+            instructions: instructions
         )
         let encoder = CDPCodec.encoder
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -244,7 +259,7 @@ public final class MailboxWatcher: @unchecked Sendable {
         } catch {
             return .invalidJSON("Invalid JSON in done.json: \(error.localizedDescription)")
         }
-        if receipt.protocol != CTPWire.protocolVersion {
+        if receipt.protocol.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != CTPWire.protocolVersion {
             return .mismatch(reason: "Protocol mismatch: expected \(CTPWire.protocolVersion), got \(receipt.protocol)")
         }
         if receipt.taskId != expectedTaskId {

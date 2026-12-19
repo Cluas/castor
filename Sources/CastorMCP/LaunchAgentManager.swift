@@ -72,6 +72,7 @@ public enum LaunchAgentManager {
         }
 
         try CastorPaths.ensureHomeDirectories(environment: environment)
+        _ = try? AgentSetup.ensureWorkerSkillInstalled(home: home)
         let fm = FileManager.default
         let launchAgentsDir = plistURL.deletingLastPathComponent()
         try fm.createDirectory(at: launchAgentsDir, withIntermediateDirectories: true)

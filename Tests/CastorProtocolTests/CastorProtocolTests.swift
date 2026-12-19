@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import CastorProtocol
 
@@ -58,6 +59,90 @@ struct CastorProtocolTests {
             CTPWire.dispatchPrompt(relTaskJson: "app/.castor/tasks/t2/task.json", nonce: "ff00", isFollowup: true) ==
             "CTP/1 followup=app/.castor/tasks/t2/task.json nonce=ff00"
         )
+    }
+
+    @Test("Tolerant CTPDoneReceipt decoding accepts status synonyms, extra keys, and summary fallbacks")
+    func tolerantDoneReceiptDecodingAndSelfContainedManifest() throws {
+        // 1. Exact reproduction from real Gemini output: status="done", extra fields, no result.md
+        let doneStatusJSON = """
+        {
+          "protocol": "ctp/1",
+          "task_id": "20261219-043744-322f3ea8",
+          "nonce": "869b4b724e924c26",
+          "status": "done",
+          "verdict": "Go",
+          "report_path": "/tmp/review.md",
+          "summary": "Review approved",
+          "completed_at": "2026-12-19T04:43:10Z"
+        }
+        """
+        let decoded1 = try CDPCodec.decoder.decode(CTPDoneReceipt.self, from: Data(doneStatusJSON.utf8))
+        #expect(decoded1.status == .ok)
+        #expect(decoded1.summary == "Review approved")
+        #expect(decoded1.protocol == "ctp/1")
+
+        // 2. Synonyms, omitted protocol, message fallback, and non-conforming checks/blocked shapes
+        for (rawStatus, expected) in [
+            ("completed", CTPDoneStatus.ok),
+            ("success", .ok),
+            ("OK", .ok),
+            ("incomplete", .partial),
+            ("needs_attention", .needsInput),
+        ] {
+            let json = """
+            {
+              "task_id": "t-1",
+              "nonce": "n-1",
+              "status": "\(rawStatus)",
+              "message": "Finished via message fallback",
+              "checks": ["swift test ok"],
+              "blocked": false
+            }
+            """
+            let receipt = try CDPCodec.decoder.decode(CTPDoneReceipt.self, from: Data(json.utf8))
+            #expect(receipt.status == expected)
+            #expect(receipt.protocol == "ctp/1")
+            #expect(receipt.summary == "Finished via message fallback")
+            #expect(receipt.checks == nil)
+            #expect(receipt.blocked == nil)
+        }
+
+        // 3. Unknown status still fails cleanly
+        let badStatusJSON = """
+        {"protocol":"ctp/1","task_id":"t-1","nonce":"n-1","status":"banana","summary":"x"}
+        """
+        #expect(throws: Error.self) {
+            _ = try CDPCodec.decoder.decode(CTPDoneReceipt.self, from: Data(badStatusJSON.utf8))
+        }
+
+        // 4. Self-contained manifest and nudge prompt
+        let manifest = CTPTaskManifest(
+            taskId: "t-9",
+            nonce: "nn9",
+            projectDir: "/tmp/p",
+            mountDir: "/tmp/p",
+            timeoutSec: 300,
+            briefFile: "brief.md",
+            resultFile: "result.md",
+            doneFile: "done.json",
+            instructions: "Write result.md then done.json"
+        )
+        let mDecoded = try CDPCodec.decoder.decode(CTPTaskManifest.self, from: try CDPCodec.encoder.encode(manifest))
+        #expect(mDecoded.resultFile == "result.md")
+        #expect(mDecoded.doneFile == "done.json")
+        #expect(mDecoded.instructions == "Write result.md then done.json")
+
+        let nudge = CTPWire.nudgeReceiptPrompt(
+            relDoneJson: ".castor/tasks/t-9/done.json",
+            relResultMd: ".castor/tasks/t-9/result.md",
+            taskId: "t-9",
+            nonce: "nn9",
+            rejectionReason: "Nonce mismatch"
+        )
+        #expect(nudge.hasPrefix("CTP/1 nudge=.castor/tasks/t-9/done.json task_id=t-9 nonce=nn9"))
+        #expect(nudge.contains("Previous done.json was rejected (Nonce mismatch)."))
+        #expect(nudge.contains(".castor/tasks/t-9/result.md"))
+        #expect(nudge.contains("\"protocol\":\"ctp/1\""))
     }
 
     @Test("CDP/1 frame round trip")
