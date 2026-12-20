@@ -283,7 +283,13 @@ public actor TaskSupervisor {
                 } else {
                     blocked = nil
                 }
-                let terminalEvent = Self.makeTaskStateEvent(terminalTask, blocked: blocked)
+                let latestEventId = (try? await store.listTaskEvents(taskId: filterId, limit: 1))?.last?.id
+                let baseTerminalEvent = Self.makeTaskStateEvent(terminalTask, blocked: blocked)
+                let terminalEvent = CDPEvent(
+                    event: baseTerminalEvent.event,
+                    taskId: baseTerminalEvent.taskId,
+                    payload: Self.attachEventId(baseTerminalEvent.payload, eventId: latestEventId)
+                )
                 return AsyncStream { continuation in
                     continuation.yield(terminalEvent)
                     continuation.finish()
@@ -774,14 +780,14 @@ public actor TaskSupervisor {
                 "nonce": .string(task.nonce),
             ])
         )
-        try? await store.appendTaskEvent(ev)
+        let steerEventId = try? await store.appendTaskEvent(ev)
         emitEvent(CDPEvent(
             event: "task.steer",
             taskId: task.taskId,
-            payload: .object([
+            payload: Self.attachEventId(.object([
                 "text": .string(params.text),
                 "nonce": .string(task.nonce),
-            ])
+            ]), eventId: steerEventId)
         ))
 
         if let convId = task.convId {
@@ -797,7 +803,7 @@ public actor TaskSupervisor {
                 // Steer is already durably written to inbox.jsonl; do not retry on MAYBE_SENT
                 let castorErr = Self.asCastorError(error)
                 if castorErr.code == .maybeSent {
-                    try? await store.appendTaskEvent(TaskEventRecord(
+                    _ = try? await store.appendTaskEvent(TaskEventRecord(
                         taskId: task.taskId,
                         eventType: "task.steer_warning",
                         message: "Steer AX send returned MAYBE_SENT; not retrying"
@@ -1028,13 +1034,17 @@ public actor TaskSupervisor {
                 let msg = action.toolAllowed != nil
                     ? "Auto-allowed tool: \(action.toolAllowed!)"
                     : "Dismissed backup confirmation"
-                try? await store.appendTaskEvent(TaskEventRecord(
+                let attentionEventId = try? await store.appendTaskEvent(TaskEventRecord(
                     taskId: taskId,
                     eventType: "attention.handled",
                     message: msg,
                     payload: .object(details)
                 ))
-                emitEvent(CDPEvent(event: "task.progress", taskId: taskId, payload: .object(details)))
+                emitEvent(CDPEvent(
+                    event: "task.progress",
+                    taskId: taskId,
+                    payload: Self.attachEventId(.object(details), eventId: attentionEventId)
+                ))
 
                 if !action.stillNeedsAttention {
                     latestCtx.attentionSince = nil
@@ -1168,7 +1178,7 @@ public actor TaskSupervisor {
                         }
                         activeTasks[taskId] = afterCtx
                         try? await store.saveTask(afterCtx.task)
-                        try? await store.appendTaskEvent(TaskEventRecord(
+                        let nudgeEventId = try? await store.appendTaskEvent(TaskEventRecord(
                             taskId: taskId,
                             eventType: "task.nudge",
                             message: "Sent CTP/1 nudge for missing done.json"
@@ -1176,10 +1186,10 @@ public actor TaskSupervisor {
                         emitEvent(CDPEvent(
                             event: "task.progress",
                             taskId: taskId,
-                            payload: .object([
+                            payload: Self.attachEventId(.object([
                                 "type": .string("nudge"),
                                 "message": .string("Sent CTP/1 nudge for missing done.json"),
-                            ])
+                            ]), eventId: nudgeEventId)
                         ))
                         if res.sent {
                             await transitionTask(taskId, to: .running, message: "Waiting for done.json after nudge")
@@ -1278,7 +1288,7 @@ public actor TaskSupervisor {
     }
 
     private func handleMailboxEvent(taskId: String, entry: CTPEventEntry) async {
-        guard let ctx = activeTasks[taskId], !ctx.task.phase.isTerminal else { return }
+        guard var ctx = activeTasks[taskId], !ctx.task.phase.isTerminal else { return }
 
         var payloadDict: [String: JSONValue] = [
             "type": .string(entry.type.rawValue),
@@ -1293,6 +1303,20 @@ public actor TaskSupervisor {
         if let blocker = entry.blocked, let encoded = try? JSONValue.encodeToValue(blocker) {
             payloadDict["blocked"] = encoded
         }
+        if entry.type == .blocked {
+            payloadDict["needs_attention"] = .bool(true)
+        }
+
+        if entry.type != .heartbeat {
+            let trimmed = entry.message.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                let liveSummary = entry.pct.map { "[\($0)%] \(trimmed)" } ?? trimmed
+                ctx.task.summary = liveSummary
+                ctx.task.updatedAt = Date()
+                activeTasks[taskId] = ctx
+                try? await store.saveTask(ctx.task)
+            }
+        }
 
         let record = TaskEventRecord(
             taskId: taskId,
@@ -1301,12 +1325,12 @@ public actor TaskSupervisor {
             message: entry.message,
             payload: .object(payloadDict)
         )
-        try? await store.appendTaskEvent(record)
+        let eventId = try? await store.appendTaskEvent(record)
 
         emitEvent(CDPEvent(
             event: "task.progress",
             taskId: taskId,
-            payload: .object(payloadDict)
+            payload: Self.attachEventId(.object(payloadDict), eventId: eventId)
         ))
     }
 
@@ -1320,7 +1344,7 @@ public actor TaskSupervisor {
             message: reason,
             payload: .object(["reason": .string(reason)])
         )
-        try? await store.appendTaskEvent(record)
+        _ = try? await store.appendTaskEvent(record)
 
         emitEvent(CDPEvent(
             event: "task.receipt_rejected",
@@ -1609,7 +1633,7 @@ public actor TaskSupervisor {
                     updated.idleSince = nil
                     activeTasks[taskId] = updated
                     try? await store.saveTask(updated.task)
-                    try? await store.appendTaskEvent(TaskEventRecord(
+                    let resumeEventId = try? await store.appendTaskEvent(TaskEventRecord(
                         taskId: taskId,
                         eventType: "task.resumed_after_restart",
                         message: "Resumed task on \(convId) after Gemini restart"
@@ -1617,10 +1641,10 @@ public actor TaskSupervisor {
                     emitEvent(CDPEvent(
                         event: "task.progress",
                         taskId: taskId,
-                        payload: .object([
+                        payload: Self.attachEventId(.object([
                             "type": .string("resumed_after_restart"),
                             "conv_id": .string(convId),
-                        ])
+                        ]), eventId: resumeEventId)
                     ))
                 }
             } catch {
@@ -1865,6 +1889,14 @@ public actor TaskSupervisor {
         )
     }
 
+    private static func attachEventId(_ payload: JSONValue, eventId: Int64?) -> JSONValue {
+        guard let eventId, case .object(var dict) = payload else {
+            return payload
+        }
+        dict["event_id"] = .int(eventId)
+        return .object(dict)
+    }
+
     private func recordTaskStateChange(
         _ task: TaskRecord,
         message: String,
@@ -1872,7 +1904,7 @@ public actor TaskSupervisor {
     ) async {
         let payload = Self.makeTaskStatePayload(task, blocked: blocked)
 
-        try? await store.appendTaskEvent(TaskEventRecord(
+        let eventId = try? await store.appendTaskEvent(TaskEventRecord(
             taskId: task.taskId,
             ts: task.updatedAt,
             eventType: "phase.\(task.phase.rawValue)",
@@ -1883,7 +1915,7 @@ public actor TaskSupervisor {
         emitEvent(CDPEvent(
             event: "task.state",
             taskId: task.taskId,
-            payload: payload
+            payload: Self.attachEventId(payload, eventId: eventId)
         ))
     }
 

@@ -26,6 +26,7 @@ public final class LANHTTPGateway: @unchecked Sendable {
         var bindMode: LANBindMode = .allInterfaces
         var advertiseBonjour: Bool = true
         var activeConnections: [UUID: NWConnection] = [:]
+        var connectionTasks: [UUID: Task<Void, Never>] = [:]
         var sessions: [String: SessionEntry] = [:]
     }
 
@@ -223,20 +224,25 @@ public final class LANHTTPGateway: @unchecked Sendable {
     }
 
     private func stopSync() {
-        let snapshot = stateLock.withLock { state -> (NWListener?, [NWConnection], [SessionEntry]) in
+        let snapshot = stateLock.withLock { state -> (NWListener?, [NWConnection], [Task<Void, Never>], [SessionEntry]) in
             let l = state.listener
             state.listener = nil
             state.running = false
             state.listeningPort = nil
             let conns = Array(state.activeConnections.values)
             state.activeConnections.removeAll()
+            let tasks = Array(state.connectionTasks.values)
+            state.connectionTasks.removeAll()
             let sess = Array(state.sessions.values)
             state.sessions.removeAll()
-            return (l, conns, sess)
+            return (l, conns, tasks, sess)
         }
 
         snapshot.0?.cancel()
-        for session in snapshot.2 {
+        for task in snapshot.2 {
+            task.cancel()
+        }
+        for session in snapshot.3 {
             session.server.cancelAllWatchers()
             for sse in session.sseConnections.values {
                 sse.cancel()
@@ -270,12 +276,15 @@ public final class LANHTTPGateway: @unchecked Sendable {
     }
 
     private func cleanupConnection(_ connId: UUID) {
-        stateLock.withLock { state in
+        let taskToCancel = stateLock.withLock { state -> Task<Void, Never>? in
             state.activeConnections.removeValue(forKey: connId)
+            let task = state.connectionTasks.removeValue(forKey: connId)
             for session in state.sessions.values {
                 session.sseConnections.removeValue(forKey: connId)
             }
+            return task
         }
+        taskToCancel?.cancel()
     }
 
     private func readHTTPRequest(connection: NWConnection, connId: UUID, buffer: Data) {
@@ -544,7 +553,7 @@ public final class LANHTTPGateway: @unchecked Sendable {
         case ("GET", "/health"):
             await handleHealth(req: req, connection: connection)
 
-        case ("OPTIONS", "/mcp"):
+        case ("OPTIONS", "/mcp"), ("OPTIONS", "/events"):
             var extra: [(String, String)] = [
                 ("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS"),
                 ("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID"),
@@ -560,6 +569,9 @@ public final class LANHTTPGateway: @unchecked Sendable {
                 extraHeaders: extra,
                 body: Data()
             )
+
+        case ("GET", "/events"):
+            await handleEventsGet(req: req, connection: connection, connId: connId)
 
         case ("POST", "/mcp"):
             await handleMCPPost(req: req, connection: connection)
@@ -625,6 +637,182 @@ public final class LANHTTPGateway: @unchecked Sendable {
             contentType: "application/json; charset=utf-8",
             body: body
         )
+    }
+
+    private func handleEventsGet(req: HTTPRequest, connection: NWConnection, connId: UUID) async {
+        guard isAuthorized(req.headers) else {
+            sendUnauthorized(connection: connection)
+            return
+        }
+
+        let query = Self.parseQueryParams(from: req.target)
+        let taskId = query["task_id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTaskId = (taskId?.isEmpty == false) ? taskId : nil
+        let afterEventId = query["after_event"].flatMap(Int64.init) ?? 0
+        let once = query["once"] == "1" || query["once"]?.lowercased() == "true"
+        let timeoutSec = query["timeout"].flatMap(Double.init).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } ?? 300.0
+        let acceptSSE = req.headers["accept"]?.lowercased().contains("text/event-stream") ?? false
+
+        let triggers: Set<TaskWaitTrigger>
+        if let rawOn = query["on"], !rawOn.isEmpty {
+            do {
+                triggers = try TaskWaitTrigger.parseCSV(rawOn)
+            } catch let castorErr as CastorError {
+                sendJSONError(connection: connection, status: "400 Bad Request", message: castorErr.message)
+                return
+            } catch {
+                sendJSONError(connection: connection, status: "400 Bad Request", message: error.localizedDescription)
+                return
+            }
+        } else {
+            triggers = TaskWaitTrigger.defaultSet
+        }
+
+        if let tid = resolvedTaskId {
+            do {
+                let detail: TaskDetailResult = try await client.callTyped(
+                    method: "task.get",
+                    params: TaskGetParams(taskId: tid),
+                    timeoutSec: 15.0
+                )
+                let policy = stateLock.withLock { $0.policy }
+                if let allowed = policy.allowedFolders,
+                   !LANConfigStore.isPathAllowed(detail.task.projectDir, allowedFolders: allowed) {
+                    sendJSONError(connection: connection, status: "404 Not Found", message: "Task not found in allowed LAN folders")
+                    return
+                }
+            } catch let err as CastorError where err.code == .notFound {
+                sendJSONError(connection: connection, status: "404 Not Found", message: err.message)
+                return
+            } catch {
+                sendJSONError(connection: connection, status: "500 Internal Server Error", message: error.localizedDescription)
+                return
+            }
+        }
+
+        if once {
+            guard let tid = resolvedTaskId else {
+                sendJSONError(connection: connection, status: "400 Bad Request", message: "once=1 requires task_id query parameter")
+                return
+            }
+            do {
+                let result = try await TaskWaiter.waitLocal(
+                    client: client,
+                    taskId: tid,
+                    afterEventId: afterEventId,
+                    triggers: triggers,
+                    timeoutSec: timeoutSec
+                )
+                let encoded = try CDPCodec.encoder.encode(result)
+                var extra: [(String, String)] = []
+                if let origin = req.headers["origin"] {
+                    extra.append(("Access-Control-Allow-Origin", origin))
+                }
+                if acceptSSE {
+                    let jsonText = String(data: encoded, encoding: .utf8) ?? "{}"
+                    let ssePayload = Data("id: \(result.eventId)\nevent: wakeup\ndata: \(jsonText)\n\n".utf8)
+                    sendHTTPResponse(
+                        connection: connection,
+                        status: "200 OK",
+                        contentType: "text/event-stream; charset=utf-8",
+                        extraHeaders: extra,
+                        body: ssePayload
+                    )
+                } else {
+                    sendHTTPResponse(
+                        connection: connection,
+                        status: "200 OK",
+                        contentType: "application/json; charset=utf-8",
+                        extraHeaders: extra,
+                        body: encoded
+                    )
+                }
+            } catch let err as CastorError where err.code == .notFound {
+                sendJSONError(connection: connection, status: "404 Not Found", message: err.message)
+            } catch {
+                sendJSONError(connection: connection, status: "500 Internal Server Error", message: error.localizedDescription)
+            }
+            return
+        }
+
+        // Continuous SSE event stream
+        var header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache, no-transform\r\nConnection: keep-alive\r\n"
+        if let origin = req.headers["origin"] {
+            header += "Access-Control-Allow-Origin: \(origin)\r\n"
+        }
+        header += "\r\n: connected\n\n"
+
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] error in
+            if error != nil {
+                connection.cancel()
+                self?.cleanupConnection(connId)
+            }
+        })
+        drainSSEUntilClosed(connection: connection, connId: connId)
+
+        let streamTask = Task { [weak self] in
+            guard let self else { return }
+            if let tid = resolvedTaskId,
+               let detail: TaskDetailResult = try? await self.client.callTyped(
+                   method: "task.get",
+                   params: TaskGetParams(taskId: tid),
+                   timeoutSec: 15.0
+               ) {
+                for ev in detail.events where (ev.id ?? 0) > afterEventId {
+                    if TaskWaiter.matchReason(for: ev, triggers: triggers) != nil,
+                       let data = try? CDPCodec.encoder.encode(ev),
+                       let text = String(data: data, encoding: .utf8) {
+                        let line = "id: \(ev.id ?? 0)\nevent: \(ev.eventType)\ndata: \(text)\n\n"
+                        connection.send(content: Data(line.utf8), completion: .contentProcessed { _ in })
+                    }
+                }
+            }
+
+            do {
+                try await self.client.subscribe(taskId: resolvedTaskId) { [weak self] ev in
+                    guard let self else { return }
+                    if let evId = ev.payload["event_id"]?.intValue, evId <= afterEventId {
+                        return
+                    }
+                    guard TaskWaiter.matchesLiveCDPEvent(ev, triggers: triggers) else { return }
+                    let policy = self.stateLock.withLock { $0.policy }
+                    if let allowed = policy.allowedFolders, let tid = ev.taskId {
+                        if let detail: TaskDetailResult = try? await self.client.callTyped(
+                            method: "task.get",
+                            params: TaskGetParams(taskId: tid),
+                            timeoutSec: 5.0
+                        ), !LANConfigStore.isPathAllowed(detail.task.projectDir, allowedFolders: allowed) {
+                            return
+                        }
+                    }
+                    if let data = try? CDPCodec.encoder.encode(ev),
+                       let text = String(data: data, encoding: .utf8) {
+                        let idLine = ev.payload["event_id"]?.intValue.map { "id: \($0)\n" } ?? ""
+                        let frame = "\(idLine)event: \(ev.event)\ndata: \(text)\n\n"
+                        connection.send(content: Data(frame.utf8), completion: .contentProcessed { [weak self] sendErr in
+                            if sendErr != nil {
+                                connection.cancel()
+                                self?.cleanupConnection(connId)
+                            }
+                        })
+                    }
+                }
+            } catch {
+                // Socket closed or daemon shutting down
+            }
+        }
+        stateLock.withLock { state in
+            state.connectionTasks[connId] = streamTask
+        }
+    }
+
+    private static func parseQueryParams(from target: String) -> [String: String] {
+        guard let comps = URLComponents(string: "http://localhost" + target) else { return [:] }
+        var dict: [String: String] = [:]
+        for item in comps.queryItems ?? [] {
+            dict[item.name] = item.value ?? ""
+        }
+        return dict
     }
 
     private func handleMCPPost(req: HTTPRequest, connection: NWConnection) async {

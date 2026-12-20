@@ -373,7 +373,9 @@ public enum AgentSetup {
     description: Dispatch background coding, research, or debugging tasks to Gemini.app Task mode via Castor MCP / CLI.
     ---
     # Castor Host Skill
-    Use Castor MCP tools (`dispatch`, `followup`, `steer`, `cancel`, `status`, `pool_status`) to delegate tasks to Gemini.app.
+    1. Dispatch long tasks with `dispatch(..., background: true)` (or `castor run ... --background --json`).
+    2. Never start cron timers or poll loops; run `castor wait <task_id> --after-event 0 --json` in the background to wake immediately on progress, `needs_attention`, or completion.
+    3. Re-arm with `--after-event <event_id>` until `is_terminal == true`, or use `steer` / `followup` if user input is requested.
     """
 
     private static let defaultWorkerSkillMarkdown = """
@@ -384,8 +386,9 @@ public enum AgentSetup {
     # Castor Worker Skill (CTP/1)
     When receiving `CTP/1 task=<path> nonce=<nonce>` (or `followup=` / `nudge=`):
     1. Read `task.json` and `brief.md` in that directory (plus `inbox.jsonl` if present).
-    2. Write clear, human-readable Markdown to `result.md` (without `CTP/1`, `nonce`, or internal IDs in headings).
-    3. Atomically write `done.json` (`done.json.tmp` -> `done.json`) with exact fields:
+    2. Append brief milestone lines to `events.jsonl` during execution (e.g. `{"type":"progress","step":"analyze","pct":25,"message":"Scanning codebase"}` or `{"type":"blocked","message":"Need confirmation"}` when awaiting steering).
+    3. Write clear, human-readable Markdown to `result.md` (without `CTP/1`, `nonce`, or internal IDs in headings).
+    4. Atomically write `done.json` (`done.json.tmp` -> `done.json`) with exact fields:
        `{"protocol":"ctp/1","task_id":"<task_id>","nonce":"<nonce>","status":"ok","summary":"1-2 sentence summary"}`
        Allowed `status` values: `ok`, `partial`, `blocked`, `needs_input`.
     """

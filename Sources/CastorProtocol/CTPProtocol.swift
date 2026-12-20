@@ -88,6 +88,25 @@ public enum CTPEventType: String, Codable, Sendable {
     case milestone
     case blocked
     case heartbeat
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = (try? container.decode(String.self))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? "progress"
+        switch raw {
+        case "progress", "step", "update", "info", "working", "running", "status":
+            self = .progress
+        case "milestone", "checkpoint", "phase", "stage":
+            self = .milestone
+        case "blocked", "block", "needs_input", "needs_attention", "question", "confirm", "confirmation":
+            self = .blocked
+        case "heartbeat", "ping", "alive":
+            self = .heartbeat
+        default:
+            self = .progress
+        }
+    }
 }
 
 public struct CTPBlocker: Codable, Sendable, Equatable {
@@ -116,6 +135,23 @@ public struct CTPEventEntry: Codable, Sendable, Equatable {
     public var message: String
     public var blocked: CTPBlocker?
 
+    enum CodingKeys: String, CodingKey {
+        case ts
+        case type
+        case step
+        case pct
+        case message
+        case blocked
+    }
+
+    private enum ExtraKeys: String, CodingKey {
+        case stage
+        case progress
+        case summary
+        case text
+        case detail
+    }
+
     public init(
         ts: Date = Date(),
         type: CTPEventType,
@@ -130,6 +166,78 @@ public struct CTPEventEntry: Codable, Sendable, Equatable {
         self.pct = pct
         self.message = message
         self.blocked = blocked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let extra = try decoder.container(keyedBy: ExtraKeys.self)
+
+        if let rawDateStr = try? container.decodeIfPresent(String.self, forKey: .ts) {
+            let trimmedDate = rawDateStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let parsed = Self.parseFlexibleISO8601(trimmedDate) {
+                self.ts = parsed
+            } else if let epoch = Double(trimmedDate), epoch.isFinite {
+                self.ts = Date(timeIntervalSince1970: epoch)
+            } else {
+                self.ts = Date()
+            }
+        } else if let epoch = try? container.decodeIfPresent(Double.self, forKey: .ts), epoch.isFinite {
+            self.ts = Date(timeIntervalSince1970: epoch)
+        } else {
+            self.ts = Date()
+        }
+
+        self.type = (try? container.decodeIfPresent(CTPEventType.self, forKey: .type)) ?? .progress
+
+        let rawStep = (try? container.decodeIfPresent(String.self, forKey: .step))
+            ?? (try? extra.decodeIfPresent(String.self, forKey: .stage))
+        let trimmedStep = rawStep?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.step = trimmedStep?.isEmpty == true ? nil : trimmedStep
+
+        if let intPct = try? container.decodeIfPresent(Int.self, forKey: .pct) {
+            self.pct = max(0, min(100, intPct))
+        } else if let dblPct = try? container.decodeIfPresent(Double.self, forKey: .pct), dblPct.isFinite {
+            self.pct = max(0, min(100, Int(dblPct.rounded())))
+        } else if let intProg = try? extra.decodeIfPresent(Int.self, forKey: .progress) {
+            self.pct = max(0, min(100, intProg))
+        } else if let dblProg = try? extra.decodeIfPresent(Double.self, forKey: .progress), dblProg.isFinite {
+            self.pct = max(0, min(100, Int(dblProg.rounded())))
+        } else {
+            self.pct = nil
+        }
+
+        let rawMsg = (try? container.decodeIfPresent(String.self, forKey: .message))
+            ?? (try? extra.decodeIfPresent(String.self, forKey: .summary))
+            ?? (try? extra.decodeIfPresent(String.self, forKey: .text))
+            ?? (try? extra.decodeIfPresent(String.self, forKey: .detail))
+        let cleanedMsg = rawMsg?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cleanedMsg, !cleanedMsg.isEmpty {
+            self.message = cleanedMsg
+        } else if let stepVal = self.step {
+            self.message = stepVal
+        } else {
+            self.message = "Progress update"
+        }
+
+        if let blockerObj = try? container.decodeIfPresent(CTPBlocker.self, forKey: .blocked) {
+            self.blocked = blockerObj
+        } else if let blockerStr = try? container.decodeIfPresent(String.self, forKey: .blocked) {
+            let trimmedBlocker = blockerStr.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.blocked = trimmedBlocker.isEmpty ? nil : CTPBlocker(kind: "needs_input", message: trimmedBlocker)
+        } else {
+            self.blocked = nil
+        }
+    }
+
+    private static func parseFlexibleISO8601(_ raw: String) -> Date? {
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFrac.date(from: raw) {
+            return d
+        }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: raw)
     }
 }
 

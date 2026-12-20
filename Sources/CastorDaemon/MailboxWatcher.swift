@@ -173,7 +173,7 @@ public final class MailboxWatcher: @unchecked Sendable {
         let fm = FileManager.default
         try fm.createDirectory(at: paths.mailboxDir, withIntermediateDirectories: true)
 
-        let instructions = "Read brief.md in this directory and execute the task. Write a clear, human-readable Markdown report (without CTP/1 headers or internal IDs) to result.md, then atomically write done.json with exact JSON: {\"protocol\":\"ctp/1\",\"task_id\":\"\(taskId)\",\"nonce\":\"\(nonce)\",\"status\":\"ok\",\"summary\":\"1-2 sentence summary\"} (allowed status: ok, partial, blocked, needs_input)."
+        let instructions = "Read brief.md in this directory and execute the task. During execution, append 2-4 brief progress lines to events.jsonl (JSONL, e.g. {\"type\":\"progress\",\"step\":\"analyze\",\"pct\":25,\"message\":\"Inspecting codebase\"} or {\"type\":\"blocked\",\"message\":\"Need input\"} if stuck). Then write a clear, human-readable Markdown report (without CTP/1 headers or internal IDs) to result.md, and atomically write done.json with exact JSON: {\"protocol\":\"ctp/1\",\"task_id\":\"\(taskId)\",\"nonce\":\"\(nonce)\",\"status\":\"ok\",\"summary\":\"1-2 sentence summary\"} (allowed status: ok, partial, blocked, needs_input)."
         let manifest = CTPTaskManifest(
             protocol: CTPWire.protocolVersion,
             taskId: taskId,

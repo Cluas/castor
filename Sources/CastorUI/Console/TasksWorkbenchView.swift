@@ -663,23 +663,7 @@ public struct TasksWorkbenchView: View {
                             .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
                     )
                 } else if !task.phase.isTerminal {
-                    HStack(spacing: 10) {
-                        ProgressView()
-                            .controlSize(.small)
-                        Text(L(
-                            "Gemini is working (\(task.phase.displayLabel.lowercased()))… Results appear here automatically.",
-                            zh: "Gemini 正在后台处理（\(task.phase.displayLabel)）…完成后结果将自动显示在此处。"
-                        ))
-                            .font(.system(size: 12))
-                            .foregroundStyle(ConsolePalette.textSecondary)
-                    }
-                    .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(ConsolePalette.cardFill)
-                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
-                    )
+                    runningProgressCard(task)
                 } else {
                     Text(L("No detailed response was saved for this task.", zh: "该任务未保存详细输出正文。"))
                         .font(.system(size: 12))
@@ -743,6 +727,90 @@ public struct TasksWorkbenchView: View {
             }
             .padding(20)
         }
+    }
+
+    private func runningProgressCard(_ task: TaskRecord) -> some View {
+        let rawEvents = store.selectedTaskDetail?.events ?? []
+        let progressEvents = rawEvents.filter { ev in
+            let t = ev.eventType.lowercased()
+            return t == "ctp.progress" || t == "ctp.milestone" || t == "ctp.blocked"
+        }
+        let latestPct: Int? = progressEvents
+            .compactMap { $0.payload?["pct"]?.intValue.map(Int.init) }
+            .last
+        let headline: String = {
+            if let summary = task.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                return ConsoleDisplayFormatter.cleanTitle(summary)
+            }
+            return L(
+                "Gemini is working (\(task.phase.displayLabel.lowercased()))… Results appear here automatically.",
+                zh: "Gemini 正在后台处理（\(task.phase.displayLabel)）…完成后结果将自动显示在此处。"
+            )
+        }()
+        let recentVisible = rawEvents
+            .map(ConsoleDisplayFormatter.friendlyEvent)
+            .filter { !$0.isInternal }
+            .suffix(3)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+
+                Text(headline)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textPrimary)
+                    .lineLimit(2)
+
+                Spacer(minLength: 8)
+
+                if let latestPct {
+                    Text("\(latestPct)%")
+                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(ConsolePalette.cyanGlow)
+                }
+            }
+
+            if let latestPct {
+                ProgressView(value: Double(max(0, min(100, latestPct))), total: 100.0)
+                    .progressViewStyle(.linear)
+                    .tint(ConsolePalette.cyanGlow)
+            }
+
+            if !recentVisible.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(recentVisible.enumerated()), id: \.offset) { _, ev in
+                        HStack(spacing: 8) {
+                            Text(ConsoleDurationFormatter.shortTime(ev.ts))
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(ConsolePalette.textMuted)
+                                .frame(width: 56, alignment: .leading)
+
+                            Text(ev.badge)
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(ev.tint)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(ev.tint.opacity(0.12)))
+
+                            Text(ev.message)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ConsolePalette.textSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(ConsolePalette.cardFill)
+                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
+        )
     }
 
     private var timelineBody: some View {

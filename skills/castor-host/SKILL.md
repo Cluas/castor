@@ -25,7 +25,11 @@ Castor exposes 6 MCP tools over stdio (`castor mcp`, supporting MCP `2024-11-05`
 ## Best Practices
 
 1. **Write self-contained briefs**: Include exact goal, target file paths, constraints, and verification commands in `brief`. Castor writes it to `<dir>/.castor/tasks/<task_id>/brief.md` so Gemini.app reads it cleanly without multi-line UI injection.
-2. **Use `background: true` or MCP Tasks for long runs**: For tasks taking more than ~1 minute, dispatch with `background: true` (or MCP `params.task`) and poll with `status` / `tasks/get` so your turn stays responsive.
+2. **Reactive wakeup with `castor wait` (no timers or polling)**: For any task taking more than a few seconds:
+   - Dispatch with `background: true` (or `castor run ... --background --json`) to get `<task_id>`.
+   - Launch `castor wait <task_id> --after-event 0 --json` as a background command (`run_command` / `Bash(run_in_background: true)`), then stop calling tools and yield your turn. Wait consumes 0 tokens and wakes you immediately as soon as the worker emits progress, hits `needs_attention` / `blocked`, or reaches a terminal phase.
+   - Use the returned `event_id` as the next `--after-event <event_id>` cursor (`next_command`) so no intermediate events are missed between wakeups.
+   - For remote LAN hosts, pass `--remote http://<host>:17890 --token <token>` (or set `CASTOR_REMOTE_URL` / `CASTOR_LAN_TOKEN`).
 3. **Follow up vs. one-shot (`ephemeral`)**:
    - Reuse `conv_id` returned by `dispatch` via `followup` when iterating on the same feature or bug. Castor keeps up to `2` reusable slots per mounted folder (with a 15-minute default reservation window and 15-turn cap) and automatically garbage-collects expired excess/retired conversations in the background.
    - For fire-and-forget tasks that will not need `followup`, pass `ephemeral: true` (or CLI `--ephemeral`) so Castor retires and deletes the conversation immediately after completion (except when `blocked` awaits a followup answer).

@@ -22,11 +22,12 @@ All files live in the same directory as `task.json` (`<project_dir>/.castor/task
    - `task.json` — Contains `task_id`, `nonce`, `project_dir`, `mount_dir`, `timeout_sec`, `is_followup`.
    - `brief.md` — Complete task specification and acceptance criteria.
    - `inbox.jsonl` (if present) — Additional host instructions (`followup`, `steer`, `answer`, `cancel`).
-2. **Optional progress updates** — Append JSONL lines to `events.jsonl`:
+2. **Progress updates (recommended)** — Append compact JSONL lines to `events.jsonl` at key milestones (analyzing, editing, running tests, or when blocked awaiting steering) so host agents can wake immediately without polling:
    ```json
-   {"ts":"2026-01-01T00:00:00Z","type":"progress","step":"build","pct":50,"message":"Running unit tests"}
+   {"type":"progress","step":"analyze","pct":25,"message":"Scanning target files"}
+   {"type":"progress","step":"verify","pct":80,"message":"Running unit tests"}
    ```
-   Valid `type` values: `progress`, `milestone`, `blocked`, `heartbeat`.
+   Valid `type` values: `progress`, `milestone`, `blocked`, `heartbeat` (`ts` and `pct` are optional).
 3. **Final report** — Write clear, human-readable Markdown summary, evidence, and changed files to `result.md`. Do NOT put protocol labels (`CTP/1`), nonce strings, or internal task IDs in headings or body text.
 4. **Completion receipt (REQUIRED, write last & atomically)** — Write `done.json.tmp` and rename to `done.json`:
    ```json

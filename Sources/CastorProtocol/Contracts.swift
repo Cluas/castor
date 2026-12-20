@@ -6,7 +6,8 @@ public protocol CastorStoring: Sendable {
     func saveTask(_ task: TaskRecord) async throws
     func loadTask(taskId: String) async throws -> TaskRecord?
     func listTasks(includeTerminal: Bool, limit: Int) async throws -> [TaskRecord]
-    func appendTaskEvent(_ event: TaskEventRecord) async throws
+    @discardableResult
+    func appendTaskEvent(_ event: TaskEventRecord) async throws -> Int64
     func listTaskEvents(taskId: String, limit: Int) async throws -> [TaskEventRecord]
 
     func upsertSlot(_ slot: SlotRecord) async throws

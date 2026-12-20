@@ -220,7 +220,8 @@ public actor SQLiteStore: CastorStoring {
         return rows
     }
 
-    public func appendTaskEvent(_ event: TaskEventRecord) async throws {
+    @discardableResult
+    public func appendTaskEvent(_ event: TaskEventRecord) async throws -> Int64 {
         let db = try requireDB()
         let payloadJson: String?
         if let payload = event.payload {
@@ -247,6 +248,7 @@ public actor SQLiteStore: CastorStoring {
         guard rc == SQLITE_DONE else {
             throw SQLiteMigrations.sqliteError(db: db, context: "appendTaskEvent", code: rc)
         }
+        return sqlite3_last_insert_rowid(db)
     }
 
     public func listTaskEvents(taskId: String, limit: Int) async throws -> [TaskEventRecord] {

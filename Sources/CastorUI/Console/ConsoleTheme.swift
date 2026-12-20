@@ -676,13 +676,36 @@ internal enum ConsoleDisplayFormatter {
             return FriendlyTimelineEvent(ts: event.ts, badge: L("Disconnected", zh: "已断开"), tint: ConsolePalette.coral, message: sanitize(rawMessage.isEmpty ? L("Connection to Gemini session was lost", zh: "与 Gemini 会话的连接已断开") : rawMessage), isInternal: false)
 
         case "ctp.progress":
-            return FriendlyTimelineEvent(ts: event.ts, badge: L("Progress", zh: "进展"), tint: ConsolePalette.cyanGlow, message: sanitize(rawMessage), isInternal: false)
+            let pctSuffix = event.payload?["pct"]?.intValue.map { " (\($0)%)" } ?? ""
+            let msg = sanitize(rawMessage)
+            return FriendlyTimelineEvent(
+                ts: event.ts,
+                badge: L("Progress", zh: "进度") + pctSuffix,
+                tint: ConsolePalette.cyanGlow,
+                message: msg.isEmpty ? L("Working on task", zh: "正在推进任务") : msg,
+                isInternal: false
+            )
 
         case "ctp.milestone":
-            return FriendlyTimelineEvent(ts: event.ts, badge: L("Milestone", zh: "里程碑"), tint: ConsolePalette.emerald, message: sanitize(rawMessage), isInternal: false)
+            let pctSuffix = event.payload?["pct"]?.intValue.map { " (\($0)%)" } ?? ""
+            let msg = sanitize(rawMessage)
+            return FriendlyTimelineEvent(
+                ts: event.ts,
+                badge: L("Milestone", zh: "里程碑") + pctSuffix,
+                tint: ConsolePalette.emerald,
+                message: msg.isEmpty ? L("Reached milestone", zh: "已完成阶段里程碑") : msg,
+                isInternal: false
+            )
 
         case "ctp.blocked":
-            return FriendlyTimelineEvent(ts: event.ts, badge: L("Blocked", zh: "阻塞"), tint: ConsolePalette.amber, message: sanitize(rawMessage), isInternal: false)
+            let msg = sanitize(rawMessage)
+            return FriendlyTimelineEvent(
+                ts: event.ts,
+                badge: L("Action Needed", zh: "待确认"),
+                tint: ConsolePalette.amber,
+                message: msg.isEmpty ? L("Waiting for input or confirmation", zh: "等待补充信息或确认") : msg,
+                isInternal: false
+            )
 
         default:
             var badge = type

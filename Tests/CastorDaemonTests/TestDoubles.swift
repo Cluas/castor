@@ -31,11 +31,14 @@ actor InMemoryStore: CastorStoring {
         return Array(sorted.prefix(max(0, limit)))
     }
 
-    func appendTaskEvent(_ event: TaskEventRecord) async throws {
+    @discardableResult
+    func appendTaskEvent(_ event: TaskEventRecord) async throws -> Int64 {
         var copy = event
-        copy.id = nextEventId
+        let assignedId = nextEventId
+        copy.id = assignedId
         nextEventId += 1
         events[event.taskId, default: []].append(copy)
+        return assignedId
     }
 
     func listTaskEvents(taskId: String, limit: Int) async throws -> [TaskEventRecord] {

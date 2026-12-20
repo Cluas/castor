@@ -618,7 +618,7 @@ public final class MCPServer: @unchecked Sendable {
 
             if background {
                 return makeToolSuccessResult(
-                    text: "Dispatched task \(task.taskId) (phase: \(task.phase.rawValue))",
+                    text: "Dispatched task \(task.taskId) (phase: \(task.phase.rawValue))\nTip: run `castor wait \(task.taskId) --after-event 0 --json` in background to wake automatically on progress, needs_attention, or completion without timers or polling.",
                     structured: try JSONValue.encodeToValue(submitRes),
                     era: era
                 )
@@ -681,7 +681,7 @@ public final class MCPServer: @unchecked Sendable {
 
             if background {
                 return makeToolSuccessResult(
-                    text: "Follow-up task \(task.taskId) dispatched to conversation \(convId) (phase: \(task.phase.rawValue))",
+                    text: "Follow-up task \(task.taskId) dispatched to conversation \(convId) (phase: \(task.phase.rawValue))\nTip: run `castor wait \(task.taskId) --after-event 0 --json` in background to wake automatically on progress, needs_attention, or completion without timers or polling.",
                     structured: try JSONValue.encodeToValue(submitRes),
                     era: era
                 )
@@ -906,6 +906,31 @@ public final class MCPServer: @unchecked Sendable {
         if event.event == "task.progress" || event.event == "progress" {
             if let token = progressToken {
                 emitProgressNotification(token: token, payload: event.payload, counter: progressCounter)
+            }
+            if event.payload["type"]?.stringValue == "blocked" || event.payload["needs_attention"]?.boolValue == true {
+                let statusMessage = event.payload["message"]?.stringValue ?? "Input required"
+                let meta = stateLock.withLock { () -> MCPTaskMeta? in
+                    var m = mcpTasks[taskId]
+                    m?.lastMCPStatus = "input_required"
+                    m?.lastUpdatedAt = Date()
+                    if let updated = m {
+                        mcpTasks[taskId] = updated
+                    }
+                    return m
+                }
+                if let meta {
+                    let iso = ISO8601DateFormatter()
+                    let params: JSONValue = .object([
+                        "taskId": .string(taskId),
+                        "status": .string("input_required"),
+                        "statusMessage": .string(statusMessage),
+                        "createdAt": .string(iso.string(from: meta.createdAt)),
+                        "lastUpdatedAt": .string(iso.string(from: meta.lastUpdatedAt)),
+                        "ttl": .int(meta.ttlMs),
+                        "pollInterval": .int(meta.pollIntervalMs),
+                    ])
+                    sendNotification(method: "notifications/tasks/status", params: params)
+                }
             }
             return
         }
@@ -1193,7 +1218,9 @@ public final class MCPServer: @unchecked Sendable {
         let task = detail.task
         let isError = [.failed, .timeout, .lost].contains(task.phase)
         var textParts: [String] = []
-        textParts.append("Task \(task.taskId) [\(task.phase.rawValue)]")
+        let end = task.finishedAt ?? Date()
+        let elapsedSec = max(0, Int(end.timeIntervalSince(task.createdAt).rounded()))
+        textParts.append("Task \(task.taskId) [\(task.phase.rawValue)] (\(elapsedSec)s)")
         if let convId = task.convId {
             textParts.append("Conversation: \(convId)")
         }
@@ -1204,6 +1231,19 @@ public final class MCPServer: @unchecked Sendable {
             textParts.append("Error (\(err.code.rawValue)): \(err.message)")
             if let rem = err.remediation {
                 textParts.append("Remediation: \(rem)")
+            }
+        }
+        if !task.phase.isTerminal && !detail.events.isEmpty {
+            let latestId = detail.events.compactMap(\.id).max() ?? 0
+            textParts.append("Latest event_id: \(latestId)")
+            let recent = detail.events
+                .filter { $0.eventType.lowercased() != "ctp.heartbeat" }
+                .suffix(5)
+            if !recent.isEmpty {
+                textParts.append("Recent events:")
+                for ev in recent {
+                    textParts.append("- [\(ev.eventType)] \(ev.message)")
+                }
             }
         }
         if let resultText = detail.resultText, !resultText.isEmpty {

@@ -427,6 +427,57 @@ func runCLI(args: [String]) async -> Int32 {
             }
             return 0
 
+        case .wait(let taskId, let afterEventId, let onList, let timeoutSec, let remoteURLRaw, let tokenRaw, let json):
+            let triggers: Set<TaskWaitTrigger> = {
+                guard let onList, !onList.isEmpty else { return TaskWaitTrigger.defaultSet }
+                return Set(onList.compactMap(TaskWaitTrigger.init(rawValue:)))
+            }()
+            let effectiveTimeout = timeoutSec ?? 300.0
+            let env = ProcessInfo.processInfo.environment
+            let effectiveRemote = remoteURLRaw ?? env["CASTOR_REMOTE_URL"]
+            let effectiveToken = tokenRaw ?? env["CASTOR_LAN_TOKEN"] ?? ""
+
+            let waitResult: TaskWaitResult
+            if let remoteStr = effectiveRemote?.trimmingCharacters(in: .whitespacesAndNewlines), !remoteStr.isEmpty {
+                guard let baseURL = URL(string: remoteStr) else {
+                    throw CastorError(code: .invalidArgs, message: "Invalid --remote URL: '\(remoteStr)'")
+                }
+                waitResult = try await TaskWaiter.waitRemote(
+                    baseURL: baseURL,
+                    token: effectiveToken,
+                    taskId: taskId,
+                    afterEventId: afterEventId,
+                    triggers: triggers,
+                    timeoutSec: effectiveTimeout
+                )
+            } else {
+                let client = makeClient()
+                waitResult = try await TaskWaiter.waitLocal(
+                    client: client,
+                    taskId: taskId,
+                    afterEventId: afterEventId,
+                    triggers: triggers,
+                    timeoutSec: effectiveTimeout
+                )
+            }
+
+            if json {
+                printJSON(waitResult)
+            } else {
+                print("Wake:    \(waitResult.wakeReason) [phase=\(waitResult.phase.rawValue)] (event_id=\(waitResult.eventId), \(waitResult.elapsedSec)s)")
+                if let ev = waitResult.event {
+                    print("Event:   [\(ev.eventType)] \(ev.message)")
+                } else if let summary = waitResult.summary, !summary.isEmpty {
+                    print("Summary: \(summary)")
+                }
+                if let resultText = waitResult.resultText, !resultText.isEmpty {
+                    print("\n--- Result ---\n\(resultText)")
+                } else if let next = waitResult.nextCommand {
+                    print("Next:    \(next)")
+                }
+            }
+            return 0
+
         case .poolStatus(let json):
             let client = makeClient()
             let res: PoolStatusResult = try await client.callTyped(method: "pool.status", timeoutSec: 15.0)

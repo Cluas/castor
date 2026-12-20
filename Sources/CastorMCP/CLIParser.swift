@@ -38,6 +38,15 @@ public enum CLICommand: Sendable, Equatable {
     case cancel(taskId: String, json: Bool)
     case status(taskId: String?, includeFinished: Bool, limit: Int, json: Bool)
     case watch(taskId: String?, json: Bool)
+    case wait(
+        taskId: String,
+        afterEventId: Int64,
+        on: [String]?,
+        timeoutSec: Double?,
+        remoteURL: String?,
+        token: String?,
+        json: Bool
+    )
     case poolStatus(json: Bool)
     case poolPrepare(dir: String, count: Int, json: Bool)
     case poolPrune(keepPerMount: Int, dryRun: Bool, convIds: [String]?, json: Bool)
@@ -107,6 +116,10 @@ public enum CLIParser {
       watch [<task_id>] [--json]
           Stream live CDP/1 events from the daemon.
 
+      wait <task_id> [--after-event <id>] [--on <progress,needs_attention,state,terminal,all>]
+           [--timeout <sec> | --timeout-min <min>] [--remote <url> --token <tok>] [--json]
+          Wait quietly until the next matching event occurs and exit immediately (no polling).
+
       pool status [--json]
       pool prepare --dir <path> [--count <n>] [--json]
       pool prune [--keep <n>] [--dry-run | --apply] [--conv-ids <id1,id2>] [--json]
@@ -168,6 +181,8 @@ public enum CLIParser {
             return try parseStatus(rest)
         case "watch":
             return try parseWatch(rest)
+        case "wait":
+            return try parseWait(rest)
         case "pool":
             return try parsePool(rest)
         case "mount":
@@ -489,6 +504,73 @@ public enum CLIParser {
             i += 1
         }
         return .watch(taskId: taskId, json: json)
+    }
+
+    private static func parseWait(_ args: [String]) throws -> CLICommand {
+        var taskId: String?
+        var afterEventId: Int64 = 0
+        var onList: [String]?
+        var timeoutSec: Double?
+        var remoteURL: String?
+        var token: String?
+        var json = false
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--task-id":
+                taskId = try nextValue(args, index: &i, flag: "--task-id")
+            case "--after-event":
+                let raw = try nextValue(args, index: &i, flag: "--after-event")
+                guard let val = Int64(raw), val >= 0 else {
+                    throw CLIParseError.invalidArgument("--after-event must be a non-negative integer, got '\(raw)'")
+                }
+                afterEventId = val
+            case "--on":
+                let raw = try nextValue(args, index: &i, flag: "--on")
+                do {
+                    let parsed = try TaskWaitTrigger.parseCSV(raw)
+                    onList = parsed.map(\.rawValue).sorted()
+                } catch {
+                    throw CLIParseError.invalidArgument(error.localizedDescription)
+                }
+            case "--timeout":
+                let raw = try nextValue(args, index: &i, flag: "--timeout")
+                timeoutSec = try parsePositiveDouble(raw, flag: "--timeout")
+            case "--timeout-min":
+                let raw = try nextValue(args, index: &i, flag: "--timeout-min")
+                timeoutSec = try parsePositiveDouble(raw, flag: "--timeout-min") * 60.0
+            case "--remote":
+                remoteURL = try nextValue(args, index: &i, flag: "--remote")
+            case "--token":
+                token = try nextValue(args, index: &i, flag: "--token")
+            case "--json":
+                json = true
+            default:
+                if args[i].hasPrefix("-") {
+                    throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for wait")
+                }
+                if taskId == nil {
+                    taskId = args[i]
+                } else {
+                    throw CLIParseError.invalidArgument("Unexpected extra argument '\(args[i])' for wait")
+                }
+            }
+            i += 1
+        }
+
+        guard let taskId, !taskId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CLIParseError.missingArgument("<task_id> is required for `castor wait`")
+        }
+        return .wait(
+            taskId: taskId,
+            afterEventId: afterEventId,
+            on: onList,
+            timeoutSec: timeoutSec,
+            remoteURL: remoteURL,
+            token: token,
+            json: json
+        )
     }
 
     private static func parsePool(_ args: [String]) throws -> CLICommand {

@@ -731,6 +731,14 @@ struct CLISetupTests {
         #expect(try CLIParser.parse(["uninstall-daemon", "--dry-run"]) == .uninstallDaemon(dryRun: true))
         #expect(try CLIParser.parse(["setup-agent", "--agent", "all", "--dry-run"]) == .setupAgent(agent: .all, binaryPath: nil, dryRun: true))
         #expect(try CLIParser.parse(["doctor", "--dry-run", "--json"]) == .doctor(dryRun: true, json: true))
+        #expect(try CLIParser.parse(["wait", "tsk_1", "--after-event", "12", "--on", "progress,needs_attention,terminal", "--timeout-min", "2", "--remote", "http://127.0.0.1:17890", "--token", "cst_x", "--json"]) ==
+            .wait(taskId: "tsk_1", afterEventId: 12, on: ["needs_attention", "progress", "terminal"], timeoutSec: 120.0, remoteURL: "http://127.0.0.1:17890", token: "cst_x", json: true))
+        #expect(throws: CLIParseError.self) {
+            _ = try CLIParser.parse(["wait", "tsk_1", "--after-event", "-1"])
+        }
+        #expect(throws: CLIParseError.self) {
+            _ = try CLIParser.parse(["wait", "tsk_1", "--on", "bogus"])
+        }
         #expect(try CLIParser.parse(["lan", "status", "--json"]) == .lanStatus(json: true))
         #expect(try CLIParser.parse(["lan", "enable", "--port", "18080", "--allow-dir", "/tmp/a", "--default-dir", "/tmp/b", "--loopback", "--json"]) ==
             .lanEnable(port: 18080, allowedDirs: ["/tmp/a"], defaultDir: "/tmp/b", loopbackOnly: true, json: true))
@@ -1193,6 +1201,151 @@ struct LANHTTPGatewayTests {
             params: LANUpdateParams(enabled: false)
         )
         #expect(finalDisable.running == false)
+    }
+
+    @Test("Reactive TaskWaiter (local + remote /events) wakes on progress, blocked, and terminal without polling and preserves cursor")
+    func reactiveTaskWaiterLocalAndRemote() async throws {
+        let fm = FileManager.default
+        let tempDir = URL(fileURLWithPath: "/tmp/c-wait-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let allowedDir = tempDir.appendingPathComponent("allowed", isDirectory: true)
+        let privateDir = tempDir.appendingPathComponent("private", isDirectory: true)
+        try fm.createDirectory(at: allowedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: privateDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("state.db", isDirectory: false)
+        let sockURL = tempDir.appendingPathComponent("daemon.sock", isDirectory: false)
+        let store = try SQLiteStore(dbPath: dbURL)
+        let ax = DummyLANAXDriver(folders: [allowedDir.path, privateDir.path])
+
+        let privateTask = TaskRecord(
+            taskId: "tsk_wait_priv",
+            nonce: "wp",
+            accountAlias: "user1",
+            projectDir: privateDir.path,
+            mountDir: privateDir.path,
+            convId: "c_priv",
+            phase: .running,
+            briefText: "Private task",
+            resultPath: tempDir.appendingPathComponent("p.md").path,
+            mailboxDir: tempDir.appendingPathComponent("p_mb").path
+        )
+        try await store.saveTask(privateTask)
+
+        var supConfig = TaskSupervisorConfig()
+        supConfig.mailboxDebounceSec = 0.02
+        supConfig.mailboxPollIntervalSec = 0.05
+        let daemon = DaemonService(store: store, ax: ax, socketURL: sockURL, supervisorConfig: supConfig)
+        try await daemon.start()
+        let cdp = InProcessCDPClient(daemon: daemon)
+        defer {
+            Task { await daemon.stop() }
+        }
+
+        let lanStatus: LANStatusResult = try await cdp.callTyped(
+            method: "lan.update",
+            params: LANUpdateParams(
+                enabled: true,
+                port: 0,
+                bindMode: .loopbackOnly,
+                allowedFolders: [allowedDir.path],
+                defaultWorkspaceDir: allowedDir.path,
+                advertiseBonjour: false
+            )
+        )
+        let port = try #require(lanStatus.listeningPort)
+        let token = lanStatus.config.token
+        let remoteURL = URL(string: "http://127.0.0.1:\(port)")!
+
+        // Submit a live task via CDP
+        let submitRes: TaskSubmitResult = try await cdp.callTyped(
+            method: "task.submit",
+            params: TaskSubmitParams(dir: allowedDir.path, briefText: "Reactive wait check")
+        )
+        let taskId = submitRes.task.taskId
+        let taskNonce = submitRes.task.nonce
+        let mailboxDir = URL(fileURLWithPath: submitRes.task.mailboxDir, isDirectory: true)
+        let eventsFile = mailboxDir.appendingPathComponent("events.jsonl", isDirectory: false)
+        let resultFile = mailboxDir.appendingPathComponent("result.md", isDirectory: false)
+        let doneFile = mailboxDir.appendingPathComponent("done.json", isDirectory: false)
+
+        // 1. Timeout cleanly when nothing matching has arrived yet (triggers: [.progress, .needsAttention, .terminal])
+        let timeoutWake = try await TaskWaiter.waitLocal(
+            client: cdp,
+            taskId: taskId,
+            afterEventId: 0,
+            triggers: TaskWaitTrigger.defaultSet,
+            timeoutSec: 0.20
+        )
+        #expect(timeoutWake.wakeReason == "timeout")
+        #expect(timeoutWake.nextCommand?.contains("castor wait \(taskId)") == true)
+        let baselineEventId = timeoutWake.eventId
+
+        // 2. Append tolerant worker progress without ts -> wakes local TaskWaiter immediately + updates live summary
+        async let liveProgressWait = TaskWaiter.waitLocal(
+            client: cdp,
+            taskId: taskId,
+            afterEventId: baselineEventId,
+            triggers: TaskWaitTrigger.defaultSet,
+            timeoutSec: 5.0
+        )
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        try "{\"type\":\"progress\",\"step\":\"edit\",\"pct\":40,\"message\":\"Updating router\"}\n"
+            .write(to: eventsFile, atomically: true, encoding: .utf8)
+
+        let progressWake = try await liveProgressWait
+        #expect(progressWake.wakeReason == "progress")
+        #expect(progressWake.eventId > baselineEventId)
+        #expect(progressWake.event?.eventType == "ctp.progress")
+        #expect(progressWake.summary == "[40%] Updating router")
+
+        // 3. Emit blocked event BEFORE calling wait -> lossless cursor catches it immediately!
+        let existing = try String(contentsOf: eventsFile, encoding: .utf8)
+        try (existing + "{\"type\":\"blocked\",\"message\":\"Confirm schema change\"}\n")
+            .write(to: eventsFile, atomically: true, encoding: .utf8)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+
+        let blockedReplay = try await TaskWaiter.waitLocal(
+            client: cdp,
+            taskId: taskId,
+            afterEventId: progressWake.eventId,
+            triggers: TaskWaitTrigger.defaultSet,
+            timeoutSec: 2.0
+        )
+        #expect(blockedReplay.wakeReason == "needs_attention")
+        #expect(blockedReplay.eventId > progressWake.eventId)
+        #expect(blockedReplay.event?.eventType == "ctp.blocked")
+
+        // 4. Remote GET /events?once=1 rejects unauthenticated and out-of-scope tasks, and wakes on live completion
+        await #expect(throws: CastorError.self) {
+            _ = try await TaskWaiter.waitRemote(
+                baseURL: remoteURL,
+                token: token,
+                taskId: "tsk_wait_priv",
+                afterEventId: 0,
+                timeoutSec: 2.0
+            )
+        }
+
+        async let remoteTerminalWait = TaskWaiter.waitRemote(
+            baseURL: remoteURL,
+            token: token,
+            taskId: taskId,
+            afterEventId: blockedReplay.eventId,
+            triggers: TaskWaitTrigger.defaultSet,
+            timeoutSec: 5.0
+        )
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        try "## Done\nAll checks ok.".write(to: resultFile, atomically: true, encoding: .utf8)
+        let doneJSON = "{\"protocol\":\"ctp/1\",\"task_id\":\"\(taskId)\",\"nonce\":\"\(taskNonce)\",\"status\":\"ok\",\"summary\":\"Router updated\"}"
+        try doneJSON.write(to: doneFile, atomically: true, encoding: .utf8)
+
+        let remoteTerminal = try await remoteTerminalWait
+        #expect(remoteTerminal.wakeReason == "terminal")
+        #expect(remoteTerminal.isTerminal == true)
+        #expect(remoteTerminal.phase == .done)
+        #expect(remoteTerminal.resultText?.contains("All checks ok.") == true)
+        #expect(remoteTerminal.nextCommand == nil)
     }
 
     private func postMCP(

@@ -224,4 +224,35 @@ struct CastorProtocolTests {
         let posix = (attrs[.posixPermissions] as? NSNumber)?.intValue
         #expect(posix == 0o600)
     }
+
+    @Test("Tolerant CTPEventEntry decoding supports omitted timestamps, synonyms, float pct, and string blockers")
+    func tolerantEventEntryDecoding() throws {
+        // 1. Minimal progress without ts, using step/stage/progress synonyms and float pct
+        let json1 = """
+        {"type":"step","stage":"build","progress":42.6,"summary":"Compiling Swift modules"}
+        """
+        let e1 = try CDPCodec.decoder.decode(CTPEventEntry.self, from: Data(json1.utf8))
+        #expect(e1.type == .progress)
+        #expect(e1.step == "build")
+        #expect(e1.pct == 43)
+        #expect(e1.message == "Compiling Swift modules")
+
+        // 2. Blocked alias with plain string blocker and omitted message -> falls back safely
+        let json2 = """
+        {"type":"needs_attention","blocked":"Confirm database migration","text":"Confirm database migration"}
+        """
+        let e2 = try CDPCodec.decoder.decode(CTPEventEntry.self, from: Data(json2.utf8))
+        #expect(e2.type == .blocked)
+        #expect(e2.blocked?.message == "Confirm database migration")
+        #expect(e2.message == "Confirm database migration")
+
+        // 3. Milestone alias + epoch timestamp + clamped pct
+        let json3 = """
+        {"ts":1766200000.0,"type":"checkpoint","pct":140,"message":"Suite passed"}
+        """
+        let e3 = try CDPCodec.decoder.decode(CTPEventEntry.self, from: Data(json3.utf8))
+        #expect(e3.type == .milestone)
+        #expect(e3.pct == 100)
+        #expect(e3.message == "Suite passed")
+    }
 }
