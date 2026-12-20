@@ -1,6 +1,16 @@
 import Foundation
 import CastorProtocol
 
+public struct MCPWorkspacePolicy: Sendable, Equatable {
+    public var allowedFolders: [String]?
+    public var defaultWorkspaceDir: String?
+
+    public init(allowedFolders: [String]? = nil, defaultWorkspaceDir: String? = nil) {
+        self.allowedFolders = allowedFolders
+        self.defaultWorkspaceDir = defaultWorkspaceDir
+    }
+}
+
 public final class MCPServer: @unchecked Sendable {
     public static let supportedProtocolVersions = [
         "2024-11-05",
@@ -13,6 +23,8 @@ public final class MCPServer: @unchecked Sendable {
 
     private let input: FileHandle
     private let output: FileHandle
+    private let policyProvider: (@Sendable () -> MCPWorkspacePolicy)?
+    private let notificationSink: (@Sendable (JSONValue) -> Void)?
     private let outputLock = NSLock()
     private let stateLock = NSLock()
 
@@ -47,12 +59,16 @@ public final class MCPServer: @unchecked Sendable {
         client: any CDPClientProtocol,
         input: FileHandle = .standardInput,
         output: FileHandle = .standardOutput,
-        serverVersion: String = CastorVersion.current
+        serverVersion: String = CastorVersion.current,
+        policyProvider: (@Sendable () -> MCPWorkspacePolicy)? = nil,
+        notificationSink: (@Sendable (JSONValue) -> Void)? = nil
     ) {
         self.client = client
         self.input = input
         self.output = output
         self.serverVersion = serverVersion
+        self.policyProvider = policyProvider
+        self.notificationSink = notificationSink
     }
 
     public func run() async {
@@ -134,38 +150,48 @@ public final class MCPServer: @unchecked Sendable {
             return
         }
 
+        if let response = await handleRequestMessage(message) {
+            writeJSONLine(response)
+        }
+    }
+
+    /// Processes one decoded JSON-RPC 2.0 request/notification object.
+    /// Returns `nil` for notifications (no `id`), or the JSON-RPC response payload.
+    public func handleRequestMessage(_ message: JSONValue) async -> JSONValue? {
         guard let obj = message.objectValue else {
-            sendError(id: .null, code: -32600, message: "Invalid Request: expected JSON object")
-            return
+            return makeErrorResponse(id: .null, code: -32600, message: "Invalid Request: expected JSON object")
         }
 
         let id = obj["id"]
         guard let method = obj["method"]?.stringValue, !method.isEmpty else {
             if let id {
-                sendError(id: id, code: -32600, message: "Invalid Request: missing 'method'")
+                return makeErrorResponse(id: id, code: -32600, message: "Invalid Request: missing 'method'")
             }
-            return
+            return nil
         }
 
         let params = obj["params"]
-        let isNotification = (id == nil)
-
-        if isNotification {
+        if id == nil {
             // Notifications never receive a JSON-RPC response.
-            return
+            return nil
         }
 
         let requestId = id!
         do {
             let result = try await dispatchMethod(method: method, params: params)
-            sendResult(id: requestId, result: result)
+            return makeResultResponse(id: requestId, result: result)
         } catch let rpcErr as RPCError {
-            sendError(id: requestId, code: rpcErr.code, message: rpcErr.message, data: rpcErr.data)
+            return makeErrorResponse(id: requestId, code: rpcErr.code, message: rpcErr.message, data: rpcErr.data)
         } catch let castorErr as CastorError {
             let errData = try? JSONValue.encodeToValue(castorErr)
-            sendError(id: requestId, code: -32000, message: "\(castorErr.code.rawValue): \(castorErr.message)", data: errData)
+            return makeErrorResponse(
+                id: requestId,
+                code: -32000,
+                message: "\(castorErr.code.rawValue): \(castorErr.message)",
+                data: errData
+            )
         } catch {
-            sendError(id: requestId, code: -32603, message: "Internal error: \(error.localizedDescription)")
+            return makeErrorResponse(id: requestId, code: -32603, message: "Internal error: \(error.localizedDescription)")
         }
     }
 
@@ -320,15 +346,44 @@ public final class MCPServer: @unchecked Sendable {
 
     // MARK: - Tool Schemas
 
+    private func currentPolicy() -> MCPWorkspacePolicy {
+        policyProvider?() ?? MCPWorkspacePolicy()
+    }
+
     private func toolDefinitions() -> [JSONValue] {
-        [
+        let policy = currentPolicy()
+        let allowed = policy.allowedFolders
+        let defaultDir = policy.defaultWorkspaceDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasDefaultDir = (defaultDir?.isEmpty == false)
+
+        let workspaceHint: String = {
+            var parts: [String] = []
+            if let allowed {
+                if allowed.isEmpty {
+                    parts.append("No host folders are currently allowed for LAN access.")
+                } else {
+                    parts.append("Allowed host directories: \(allowed.joined(separator: ", ")).")
+                }
+            }
+            if let defaultDir, !defaultDir.isEmpty {
+                parts.append("Omit `dir` to use default workspace `\(defaultDir)`.")
+            }
+            return parts.isEmpty ? "" : " " + parts.joined(separator: " ")
+        }()
+
+        let dispatchRequired: [JSONValue] = hasDefaultDir ? [.string("brief")] : [.string("dir"), .string("brief")]
+        let followupRequired: [JSONValue] = hasDefaultDir
+            ? [.string("conv_id"), .string("text")]
+            : [.string("conv_id"), .string("dir"), .string("text")]
+
+        return [
             .object([
                 "name": .string("dispatch"),
-                "description": .string("Dispatch a new task to Gemini.app Task mode via Castor daemon (CTP/1)."),
+                "description": .string("Dispatch a new task to Gemini.app Task mode via Castor daemon (CTP/1)." + workspaceHint),
                 "inputSchema": .object([
                     "type": .string("object"),
                     "properties": .object([
-                        "dir": .object(["type": .string("string"), "description": .string("Target project directory path.")]),
+                        "dir": .object(["type": .string("string"), "description": .string(hasDefaultDir ? "Target host project directory path (optional; defaults to \(defaultDir!))." : "Target project directory path.")]),
                         "brief": .object(["type": .string("string"), "description": .string("Full task specification written to brief.md.")]),
                         "model": .object(["type": .string("string"), "description": .string("Optional model name override.")]),
                         "conv_title": .object(["type": .string("string"), "description": .string("Optional conversation title.")]),
@@ -339,17 +394,17 @@ public final class MCPServer: @unchecked Sendable {
                         "allow_folder_menu": .object(["type": .string("boolean"), "description": .string("Allow creating a new conversation via folder menu.")]),
                         "ephemeral": .object(["type": .string("boolean"), "description": .string("If true, automatically retire and delete the Gemini.app conversation after task completion.")]),
                     ]),
-                    "required": .array([.string("dir"), .string("brief")]),
+                    "required": .array(dispatchRequired),
                 ]),
             ]),
             .object([
                 "name": .string("followup"),
-                "description": .string("Send a follow-up task to an existing Gemini.app conversation."),
+                "description": .string("Send a follow-up task to an existing Gemini.app conversation." + workspaceHint),
                 "inputSchema": .object([
                     "type": .string("object"),
                     "properties": .object([
                         "conv_id": .object(["type": .string("string"), "description": .string("Existing Gemini conversation ID.")]),
-                        "dir": .object(["type": .string("string"), "description": .string("Target project directory path.")]),
+                        "dir": .object(["type": .string("string"), "description": .string(hasDefaultDir ? "Target host project directory path (optional; defaults to \(defaultDir!))." : "Target project directory path.")]),
                         "text": .object(["type": .string("string"), "description": .string("Follow-up instructions.")]),
                         "model": .object(["type": .string("string"), "description": .string("Optional model name override.")]),
                         "background": .object(["type": .string("boolean"), "description": .string("If true, return immediately after submission.")]),
@@ -357,7 +412,7 @@ public final class MCPServer: @unchecked Sendable {
                         "timeout_min": .object(["type": .string("number"), "description": .string("Task timeout in minutes (> 0).")]),
                         "wait_seconds": .object(["type": .string("number"), "description": .string("Max seconds to wait synchronously (> 0).")]),
                     ]),
-                    "required": .array([.string("conv_id"), .string("dir"), .string("text")]),
+                    "required": .array(followupRequired),
                 ]),
             ]),
             .object([
@@ -461,13 +516,57 @@ public final class MCPServer: @unchecked Sendable {
 
     // MARK: - Individual Tool Handlers
 
+    private func resolveToolDir(arguments: [String: JSONValue], policy: MCPWorkspacePolicy) throws -> String {
+        if let explicit = try optionalNonEmptyString(arguments, key: "dir") {
+            return explicit
+        }
+        if let def = policy.defaultWorkspaceDir?.trimmingCharacters(in: .whitespacesAndNewlines), !def.isEmpty {
+            return def
+        }
+        throw RPCError(-32602, "Invalid params: missing required string 'dir'")
+    }
+
+    private func validateDirectoryPolicy(_ dir: String, policy: MCPWorkspacePolicy) -> CastorError? {
+        guard let allowed = policy.allowedFolders else { return nil }
+        if allowed.isEmpty {
+            return CastorError(
+                code: .unmountedDir,
+                message: "No LAN workspaces are enabled on the Castor host.",
+                remediation: "Open Castor on the host Mac → Integrations → LAN Access and allow at least one folder."
+            )
+        }
+        if !LANConfigStore.isPathAllowed(dir, allowedFolders: allowed) {
+            return CastorError(
+                code: .unmountedDir,
+                message: "Directory '\(dir)' is not in the allowed LAN workspace list.",
+                remediation: "Allowed host folders: \(allowed.joined(separator: ", "))"
+            )
+        }
+        return nil
+    }
+
+    private func ensureTaskAccessibleInPolicy(_ taskId: String) async throws -> CastorError? {
+        let policy = currentPolicy()
+        guard let allowed = policy.allowedFolders else { return nil }
+        let detail: TaskDetailResult = try await client.callTyped(
+            method: "task.get",
+            params: TaskGetParams(taskId: taskId),
+            timeoutSec: 15.0
+        )
+        if !LANConfigStore.isPathAllowed(detail.task.projectDir, allowedFolders: allowed) {
+            return CastorError(code: .notFound, message: "Task \(taskId) is not accessible in LAN scope.")
+        }
+        return nil
+    }
+
     private func handleToolDispatch(
         arguments: [String: JSONValue],
         progressToken: JSONValue?,
         taskParam: JSONValue?,
         era: String
     ) async throws -> JSONValue {
-        let dir = try requireNonEmptyString(arguments, key: "dir")
+        let policy = currentPolicy()
+        let dir = try resolveToolDir(arguments: arguments, policy: policy)
         let brief: String
         if arguments["brief"] != nil {
             brief = try requireNonEmptyString(arguments, key: "brief")
@@ -475,6 +574,10 @@ public final class MCPServer: @unchecked Sendable {
             brief = try requireNonEmptyString(arguments, key: "prompt")
         } else {
             throw RPCError(-32602, "Invalid params: missing required string 'brief'")
+        }
+
+        if let policyErr = validateDirectoryPolicy(dir, policy: policy) {
+            return makeToolErrorResult(policyErr, era: era)
         }
 
         let model = try optionalNonEmptyString(arguments, key: "model")
@@ -539,9 +642,13 @@ public final class MCPServer: @unchecked Sendable {
         taskParam: JSONValue?,
         era: String
     ) async throws -> JSONValue {
+        let policy = currentPolicy()
         let convId = try requireNonEmptyString(arguments, key: "conv_id")
-        let dir = try requireNonEmptyString(arguments, key: "dir")
+        let dir = try resolveToolDir(arguments: arguments, policy: policy)
         let text = try requireNonEmptyString(arguments, key: "text")
+        if let policyErr = validateDirectoryPolicy(dir, policy: policy) {
+            return makeToolErrorResult(policyErr, era: era)
+        }
         let model = try optionalNonEmptyString(arguments, key: "model")
         let background = try optionalBool(arguments, key: "background") ?? false
         let timeoutSec = try parseTimeoutSeconds(arguments: arguments)
@@ -597,6 +704,9 @@ public final class MCPServer: @unchecked Sendable {
         let text = try requireNonEmptyString(arguments, key: "text")
 
         do {
+            if let policyErr = try await ensureTaskAccessibleInPolicy(taskId) {
+                return makeToolErrorResult(policyErr, era: era)
+            }
             let res: TaskSubmitResult = try await client.callTyped(
                 method: "task.steer",
                 params: TaskSteerParams(taskId: taskId, text: text),
@@ -616,6 +726,9 @@ public final class MCPServer: @unchecked Sendable {
         let taskId = try requireNonEmptyString(arguments, key: "task_id")
 
         do {
+            if let policyErr = try await ensureTaskAccessibleInPolicy(taskId) {
+                return makeToolErrorResult(policyErr, era: era)
+            }
             let res: TaskSubmitResult = try await client.callTyped(
                 method: "task.cancel",
                 params: TaskCancelParams(taskId: taskId),
@@ -637,12 +750,20 @@ public final class MCPServer: @unchecked Sendable {
         let limit = try optionalPositiveInt(arguments, key: "limit") ?? 50
 
         do {
+            let policy = currentPolicy()
             if let taskId {
                 let detail: TaskDetailResult = try await client.callTyped(
                     method: "task.get",
                     params: TaskGetParams(taskId: taskId),
                     timeoutSec: 15.0
                 )
+                if let allowed = policy.allowedFolders,
+                   !LANConfigStore.isPathAllowed(detail.task.projectDir, allowedFolders: allowed) {
+                    return makeToolErrorResult(
+                        CastorError(code: .notFound, message: "Task \(taskId) is not accessible in LAN scope."),
+                        era: era
+                    )
+                }
                 return formatTaskDetailToolResult(detail, era: era)
             } else {
                 let list: TaskListResult = try await client.callTyped(
@@ -650,13 +771,20 @@ public final class MCPServer: @unchecked Sendable {
                     params: TaskListParams(includeFinished: includeFinished, limit: limit),
                     timeoutSec: 15.0
                 )
-                let summaryLines = list.tasks.map { t in
+                let visibleTasks: [TaskRecord]
+                if let allowed = policy.allowedFolders {
+                    visibleTasks = list.tasks.filter { LANConfigStore.isPathAllowed($0.projectDir, allowedFolders: allowed) }
+                } else {
+                    visibleTasks = list.tasks
+                }
+                let filteredList = TaskListResult(tasks: visibleTasks)
+                let summaryLines = visibleTasks.map { t in
                     "- \(t.taskId) [\(t.phase.rawValue)] dir=\(t.projectDir)\(t.convId.map { " conv=\($0)" } ?? "")"
                 }
                 let text = summaryLines.isEmpty ? "No tasks." : summaryLines.joined(separator: "\n")
                 return makeToolSuccessResult(
                     text: text,
-                    structured: try JSONValue.encodeToValue(list),
+                    structured: try JSONValue.encodeToValue(filteredList),
                     era: era
                 )
             }
@@ -668,19 +796,33 @@ public final class MCPServer: @unchecked Sendable {
     private func handleToolPoolStatus(arguments: [String: JSONValue], era: String) async throws -> JSONValue {
         _ = arguments
         do {
+            let policy = currentPolicy()
             let status: PoolStatusResult = try await client.callTyped(
                 method: "pool.status",
                 timeoutSec: 15.0
             )
-            let lines = status.slots.map { slot in
+            let visibleSlots: [SlotRecord]
+            if let allowed = policy.allowedFolders {
+                visibleSlots = status.slots.filter { LANConfigStore.isPathAllowed($0.mountDir, allowedFolders: allowed) }
+            } else {
+                visibleSlots = status.slots
+            }
+            let filteredStatus = PoolStatusResult(accountAlias: status.accountAlias, slots: visibleSlots)
+            let lines = visibleSlots.map { slot in
                 "- \(slot.convId) [\(slot.status.rawValue)] mount=\(slot.mountDir) turns=\(slot.turns)"
             }
-            let text = lines.isEmpty
+            var text = lines.isEmpty
                 ? "Pool (\(status.accountAlias)): 0 slots."
                 : "Pool (\(status.accountAlias)):\n" + lines.joined(separator: "\n")
+            if let allowed = policy.allowedFolders {
+                text += "\nAllowed LAN workspaces: \(allowed.isEmpty ? "(none)" : allowed.joined(separator: ", "))"
+                if let def = policy.defaultWorkspaceDir, !def.isEmpty {
+                    text += "\nDefault LAN workspace: \(def)"
+                }
+            }
             return makeToolSuccessResult(
                 text: text,
-                structured: try JSONValue.encodeToValue(status),
+                structured: try JSONValue.encodeToValue(filteredStatus),
                 era: era
             )
         } catch let castorErr as CastorError {
@@ -812,6 +954,10 @@ public final class MCPServer: @unchecked Sendable {
             params: TaskGetParams(taskId: taskId),
             timeoutSec: 15.0
         )
+        if let allowed = currentPolicy().allowedFolders,
+           !LANConfigStore.isPathAllowed(detail.task.projectDir, allowedFolders: allowed) {
+            throw RPCError(-32000, "Task \(taskId) is not accessible in LAN scope")
+        }
 
         let meta = stateLock.withLock { mcpTasks[taskId] }
 
@@ -826,6 +972,9 @@ public final class MCPServer: @unchecked Sendable {
         }
         let taskId = try requireNonEmptyString(obj, key: "taskId")
         let progressToken = obj["_meta"]?["progressToken"]
+        if let policyErr = try await ensureTaskAccessibleInPolicy(taskId) {
+            throw RPCError(-32000, policyErr.message)
+        }
 
         let detail = try await waitForTaskCompletion(
             taskId: taskId,
@@ -853,9 +1002,13 @@ public final class MCPServer: @unchecked Sendable {
             params: TaskListParams(includeFinished: true, limit: 50),
             timeoutSec: 15.0
         )
+        let allowed = currentPolicy().allowedFolders
+        let visibleTasks = allowed.map { folders in
+            list.tasks.filter { LANConfigStore.isPathAllowed($0.projectDir, allowedFolders: folders) }
+        } ?? list.tasks
         let metas = stateLock.withLock { mcpTasks }
 
-        let taskObjs = list.tasks.map { makeMCPTaskJSON(task: $0, meta: metas[$0.taskId]) }
+        let taskObjs = visibleTasks.map { makeMCPTaskJSON(task: $0, meta: metas[$0.taskId]) }
         var payload: [String: JSONValue] = [
             "tasks": .array(taskObjs),
         ]
@@ -868,6 +1021,9 @@ public final class MCPServer: @unchecked Sendable {
             throw RPCError(-32602, "Invalid params: expected object for tasks/cancel")
         }
         let taskId = try requireNonEmptyString(obj, key: "taskId")
+        if let policyErr = try await ensureTaskAccessibleInPolicy(taskId) {
+            throw RPCError(-32000, policyErr.message)
+        }
         let res: TaskSubmitResult = try await client.callTyped(
             method: "task.cancel",
             params: TaskCancelParams(taskId: taskId),
@@ -897,6 +1053,9 @@ public final class MCPServer: @unchecked Sendable {
             throw RPCError(-32602, "Invalid params: missing required string 'input' (or 'message'/'text')")
         }
 
+        if let policyErr = try await ensureTaskAccessibleInPolicy(taskId) {
+            throw RPCError(-32000, policyErr.message)
+        }
         let res: TaskSubmitResult = try await client.callTyped(
             method: "task.steer",
             params: TaskSteerParams(taskId: taskId, text: text),
@@ -1173,16 +1332,15 @@ public final class MCPServer: @unchecked Sendable {
 
     // MARK: - JSON-RPC Output
 
-    private func sendResult(id: JSONValue, result: JSONValue) {
-        let payload: JSONValue = .object([
+    private func makeResultResponse(id: JSONValue, result: JSONValue) -> JSONValue {
+        .object([
             "jsonrpc": .string("2.0"),
             "id": id,
             "result": result,
         ])
-        writeJSONLine(payload)
     }
 
-    private func sendError(id: JSONValue, code: Int, message: String, data: JSONValue? = nil) {
+    private func makeErrorResponse(id: JSONValue, code: Int, message: String, data: JSONValue? = nil) -> JSONValue {
         var errObj: [String: JSONValue] = [
             "code": .int(Int64(code)),
             "message": .string(message),
@@ -1190,12 +1348,15 @@ public final class MCPServer: @unchecked Sendable {
         if let data {
             errObj["data"] = data
         }
-        let payload: JSONValue = .object([
+        return .object([
             "jsonrpc": .string("2.0"),
             "id": id,
             "error": .object(errObj),
         ])
-        writeJSONLine(payload)
+    }
+
+    private func sendError(id: JSONValue, code: Int, message: String, data: JSONValue? = nil) {
+        writeJSONLine(makeErrorResponse(id: id, code: code, message: message, data: data))
     }
 
     private func sendNotification(method: String, params: JSONValue) {
@@ -1204,7 +1365,11 @@ public final class MCPServer: @unchecked Sendable {
             "method": .string(method),
             "params": params,
         ])
-        writeJSONLine(payload)
+        if let notificationSink {
+            notificationSink(payload)
+        } else {
+            writeJSONLine(payload)
+        }
     }
 
     private func writeJSONLine(_ value: JSONValue) {

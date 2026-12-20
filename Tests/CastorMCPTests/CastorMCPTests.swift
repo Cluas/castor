@@ -1,7 +1,9 @@
 import Foundation
 import Darwin
 import Testing
+@testable import CastorDaemon
 @testable import CastorMCP
+@testable import CastorStore
 import CastorProtocol
 
 // MARK: - Mock CDP Client
@@ -729,6 +731,14 @@ struct CLISetupTests {
         #expect(try CLIParser.parse(["uninstall-daemon", "--dry-run"]) == .uninstallDaemon(dryRun: true))
         #expect(try CLIParser.parse(["setup-agent", "--agent", "all", "--dry-run"]) == .setupAgent(agent: .all, binaryPath: nil, dryRun: true))
         #expect(try CLIParser.parse(["doctor", "--dry-run", "--json"]) == .doctor(dryRun: true, json: true))
+        #expect(try CLIParser.parse(["lan", "status", "--json"]) == .lanStatus(json: true))
+        #expect(try CLIParser.parse(["lan", "enable", "--port", "18080", "--allow-dir", "/tmp/a", "--default-dir", "/tmp/b", "--loopback", "--json"]) ==
+            .lanEnable(port: 18080, allowedDirs: ["/tmp/a"], defaultDir: "/tmp/b", loopbackOnly: true, json: true))
+        #expect(try CLIParser.parse(["lan", "disable"]) == .lanDisable(json: false))
+        #expect(try CLIParser.parse(["lan", "rotate-token", "--json"]) == .lanRotateToken(json: true))
+        #expect(throws: CLIParseError.self) {
+            _ = try CLIParser.parse(["lan", "enable", "--port", "80"])
+        }
         #expect(try CLIParser.parse(["-psn_0_123456"]) == .help)
         #expect(try CLIParser.parse(["onboard", "--step", "2", "--no-open-settings"]) ==
             .onboard(step: 2, noOpenSettings: true, snapshotPath: nil, hud: false))
@@ -818,5 +828,461 @@ struct CLISetupTests {
         #expect(xml.contains("<key>KeepAlive</key>"))
         #expect(xml.contains("<key>LimitLoadToSessionType</key>"))
         #expect(xml.contains("<string>Aqua</string>"))
+    }
+}
+
+// MARK: - LAN HTTP MCP Gateway End-to-End Tests
+
+private final class DummyLANAXDriver: AXDriving, @unchecked Sendable {
+    let folders: [String]
+    init(folders: [String]) { self.folders = folders }
+
+    func systemState() async -> AXSystemState {
+        AXSystemState(
+            tccTrusted: true,
+            geminiInstalled: true,
+            geminiRunning: true,
+            screenLocked: false,
+            displayAsleep: false,
+            activeUserAlias: "user1",
+            connectedFolders: folders
+        )
+    }
+
+    func resolveMount(targetDir: String) async throws -> MountResolveResult {
+        let canon = CastorPaths.canonicalPath(targetDir)
+        let mount = folders.map(CastorPaths.canonicalPath).first { canon == $0 || canon.hasPrefix($0 + "/") }
+        return MountResolveResult(
+            targetDir: canon,
+            folderMode: mount == nil ? "unconnected" : (mount == canon ? "exact" : "parent"),
+            mountDir: mount,
+            activeUserAlias: "user1",
+            connectedFolders: folders
+        )
+    }
+
+    func sidebarSnapshot() async throws -> [SidebarConvSnapshot] { [] }
+
+    func dispatch(
+        dir: String,
+        mountDir: String,
+        prompt: String,
+        model: String?,
+        preferredConvIds: [String],
+        excludedConvIds: [String],
+        allowFolderMenu: Bool
+    ) async throws -> AXDispatchResult {
+        _ = (dir, prompt, model, preferredConvIds, excludedConvIds, allowFolderMenu)
+        return AXDispatchResult(convId: "conv-lan-1", mountDir: mountDir, mode: "reuse")
+    }
+
+    func continueConv(convId: String, mountDir: String, prompt: String, model: String?) async throws -> AXContinueResult {
+        _ = (mountDir, prompt, model)
+        return AXContinueResult(convId: convId, sent: true)
+    }
+
+    func stopConv(convId: String, waitSec: Double) async throws -> Bool { _ = (convId, waitSec); return true }
+    func preparePoolSlot(dir: String) async throws -> AXPrepareResult {
+        AXPrepareResult(convId: "conv-prep-1", mountDir: dir, idleReady: true)
+    }
+    func deleteConv(convId: String) async throws -> Bool { _ = convId; return true }
+    func renameConv(convId: String, title: String) async throws -> Bool { _ = (convId, title); return true }
+    func allowToolOrBackupConfirmation(convId: String) async throws -> AXAttentionActionResult {
+        AXAttentionActionResult(convId: convId)
+    }
+    func inspectComposerDraft(includeText: Bool) async throws -> AXDraftInfo {
+        _ = includeText
+        return AXDraftInfo(composerReady: true, hasDraft: false, draftLength: 0)
+    }
+    func readModel() async throws -> String? { "Pro" }
+    func listModels() async throws -> AXModelsResult { AXModelsResult(models: ["Pro", "Fast"], currentModel: "Pro") }
+    func restartGeminiApp() async throws {}
+}
+
+@Suite("LAN HTTP MCP Gateway Tests")
+struct LANHTTPGatewayTests {
+    @Test("Streamable HTTP MCP lifecycle, auth, origin guard, workspace policy, chunked POST, SSE, and hot reload")
+    func endToEndLANGatewayWithDaemon() async throws {
+        let fm = FileManager.default
+        let tempDir = URL(fileURLWithPath: "/tmp/c-lan-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        let allowedDir = tempDir.appendingPathComponent("allowed", isDirectory: true)
+        let defaultDir = tempDir.appendingPathComponent("default-ws", isDirectory: true)
+        let deniedDir = tempDir.appendingPathComponent("private", isDirectory: true)
+        try fm.createDirectory(at: allowedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: defaultDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: deniedDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+
+        let dbURL = tempDir.appendingPathComponent("state.db", isDirectory: false)
+        let sockURL = tempDir.appendingPathComponent("daemon.sock", isDirectory: false)
+        let store = try SQLiteStore(dbPath: dbURL)
+        let ax = DummyLANAXDriver(folders: [allowedDir.path, defaultDir.path, deniedDir.path])
+
+        // Pre-seed a task in `deniedDir` so we can verify LAN status scope isolation
+        let secretTask = TaskRecord(
+            taskId: "tsk_private_host_only",
+            nonce: "sec1",
+            accountAlias: "user1",
+            projectDir: deniedDir.path,
+            mountDir: deniedDir.path,
+            convId: "c_priv",
+            phase: .done,
+            briefText: "Secret local task",
+            resultPath: tempDir.appendingPathComponent("sec.md").path,
+            mailboxDir: tempDir.appendingPathComponent("sec_mb").path,
+            summary: "Secret summary"
+        )
+        try await store.saveTask(secretTask)
+
+        let daemon = DaemonService(store: store, ax: ax, socketURL: sockURL)
+        try await daemon.start()
+        let cdpClient = InProcessCDPClient(daemon: daemon)
+        defer {
+            Task { await daemon.stop() }
+        }
+
+        // Enable LAN via CDP/1 on ephemeral loopback port 0
+        let lanStatus: LANStatusResult = try await cdpClient.callTyped(
+            method: "lan.update",
+            params: LANUpdateParams(
+                enabled: true,
+                port: 0,
+                bindMode: .loopbackOnly,
+                allowedFolders: [allowedDir.path],
+                defaultWorkspaceDir: defaultDir.path,
+                advertiseBonjour: false
+            )
+        )
+        #expect(lanStatus.running == true)
+        let port = try #require(lanStatus.listeningPort)
+        #expect(port > 0)
+        let token1 = lanStatus.config.token
+        #expect(token1.hasPrefix("cst_"))
+
+        let baseURL = URL(string: "http://127.0.0.1:\(port)")!
+        let mcpURL = baseURL.appendingPathComponent("mcp")
+        let healthURL = baseURL.appendingPathComponent("health")
+
+        // 1. Unauthenticated /health hides sensitive details
+        let (unauthHealthData, unauthHealthResp) = try await URLSession.shared.data(from: healthURL)
+        #expect((unauthHealthResp as? HTTPURLResponse)?.statusCode == 200)
+        let unauthHealthJSON = try CDPCodec.decoder.decode(JSONValue.self, from: unauthHealthData)
+        #expect(unauthHealthJSON["authRequired"]?.boolValue == true)
+        #expect(unauthHealthJSON["allowedWorkspaces"] == nil)
+
+        // 2. Authenticated /health reveals allowed workspaces & health
+        var authHealthReq = URLRequest(url: healthURL)
+        authHealthReq.setValue("Bearer \(token1)", forHTTPHeaderField: "Authorization")
+        let (authHealthData, authHealthResp) = try await URLSession.shared.data(for: authHealthReq)
+        #expect((authHealthResp as? HTTPURLResponse)?.statusCode == 200)
+        let authHealthJSON = try CDPCodec.decoder.decode(JSONValue.self, from: authHealthData)
+        #expect(authHealthJSON["tccTrusted"]?.boolValue == true)
+        #expect(authHealthJSON["defaultWorkspace"]?.stringValue == LANConfigStore.normalizeFolderRoot(defaultDir.path))
+
+        // 3. Unauthorized POST /mcp -> 401
+        var unauthPost = URLRequest(url: mcpURL)
+        unauthPost.httpMethod = "POST"
+        unauthPost.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        unauthPost.httpBody = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}".utf8)
+        let (_, unauthPostResp) = try await URLSession.shared.data(for: unauthPost)
+        #expect((unauthPostResp as? HTTPURLResponse)?.statusCode == 401)
+
+        // 4. Evil Origin -> 403
+        var evilReq = unauthPost
+        evilReq.setValue("Bearer \(token1)", forHTTPHeaderField: "Authorization")
+        evilReq.setValue("https://evil.example.com", forHTTPHeaderField: "Origin")
+        let (_, evilResp) = try await URLSession.shared.data(for: evilReq)
+        #expect((evilResp as? HTTPURLResponse)?.statusCode == 403)
+
+        // 5. Initialize session -> returns Mcp-Session-Id header
+        let (initJSON, initHTTP) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: nil,
+            payload: .object([
+                "jsonrpc": .string("2.0"),
+                "id": .int(1),
+                "method": .string("initialize"),
+                "params": .object(["protocolVersion": .string("2025-11-25")]),
+            ])
+        )
+        #expect(initHTTP.statusCode == 200)
+        let sessionId = try #require(initHTTP.value(forHTTPHeaderField: "Mcp-Session-Id"))
+        #expect(initJSON["result"]?["protocolVersion"]?.stringValue == "2025-11-25")
+
+        // 6. Notification returns 202 Accepted
+        let (_, notifHTTP) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: sessionId,
+            payload: .object(["jsonrpc": .string("2.0"), "method": .string("notifications/initialized")])
+        )
+        #expect(notifHTTP.statusCode == 202)
+
+        // 7. tools/list reflects workspace hint and optional dir (since defaultWorkspaceDir is set)
+        let (toolsJSON, _) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: sessionId,
+            payload: .object(["jsonrpc": .string("2.0"), "id": .int(2), "method": .string("tools/list")])
+        )
+        let tools = try #require(toolsJSON["result"]?["tools"]?.arrayValue)
+        let dispatchSchema = try #require(tools.first { $0["name"]?.stringValue == "dispatch" })
+        let reqArray: [JSONValue] = dispatchSchema["inputSchema"]?["required"]?.arrayValue ?? []
+        let dispatchRequired = reqArray.compactMap { $0.stringValue }
+        #expect(dispatchRequired == ["brief"])
+
+        // 8. Dispatch disallowed directory -> ERR_UNMOUNTED_DIR
+        let (deniedJSON, _) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: sessionId,
+            payload: .object([
+                "jsonrpc": .string("2.0"),
+                "id": .int(3),
+                "method": .string("tools/call"),
+                "params": .object([
+                    "name": .string("dispatch"),
+                    "arguments": .object(["dir": .string(deniedDir.path), "brief": .string("Should be blocked")]),
+                ]),
+            ])
+        )
+        #expect(deniedJSON["result"]?["isError"]?.boolValue == true)
+        #expect(deniedJSON["result"]?["structuredContent"]?["code"]?.stringValue == "ERR_UNMOUNTED_DIR")
+
+        // 9. Dispatch without dir uses defaultWorkspaceDir
+        let (defaultDispatchJSON, _) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: sessionId,
+            payload: .object([
+                "jsonrpc": .string("2.0"),
+                "id": .int(4),
+                "method": .string("tools/call"),
+                "params": .object([
+                    "name": .string("dispatch"),
+                    "arguments": .object(["brief": .string("LAN default workspace test"), "background": .bool(true)]),
+                ]),
+            ])
+        )
+        #expect(defaultDispatchJSON["result"]?["isError"]?.boolValue == false)
+        let dispatchResObj = try #require(defaultDispatchJSON["result"])
+        let dispatchStructured = try #require(dispatchResObj["structuredContent"])
+        let dispatchTaskObj = try #require(dispatchStructured["task"])
+        let submittedDir = dispatchTaskObj["projectDir"]?.stringValue
+        #expect(submittedDir == LANConfigStore.normalizeFolderRoot(defaultDir.path))
+
+        // 10. status listing excludes pre-seeded private task outside allowedFolders, and inspecting it directly fails
+        let (listJSON, _) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: sessionId,
+            payload: .object([
+                "jsonrpc": .string("2.0"),
+                "id": .int(5),
+                "method": .string("tools/call"),
+                "params": .object([
+                    "name": .string("status"),
+                    "arguments": .object(["include_finished": .bool(true)]),
+                ]),
+            ])
+        )
+        let listResObj = try #require(listJSON["result"])
+        let listStructured = try #require(listResObj["structuredContent"])
+        let listTasksArray: [JSONValue] = listStructured["tasks"]?.arrayValue ?? []
+        let visibleTaskIds = listTasksArray.compactMap { $0["taskId"]?.stringValue }
+        #expect(!visibleTaskIds.contains("tsk_private_host_only"))
+
+        let (inspectPrivateJSON, _) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: sessionId,
+            payload: .object([
+                "jsonrpc": .string("2.0"),
+                "id": .int(6),
+                "method": .string("tools/call"),
+                "params": .object([
+                    "name": .string("status"),
+                    "arguments": .object(["task_id": .string("tsk_private_host_only")]),
+                ]),
+            ])
+        )
+        #expect(inspectPrivateJSON["result"]?["isError"]?.boolValue == true)
+
+        // 11. Raw chunked Transfer-Encoding POST + GET SSE check
+        let chunkedResponse = try sendRawHTTPRequest(
+            port: port,
+            rawHTTP: makeChunkedMCPPingRequest(token: token1, sessionId: sessionId)
+        )
+        #expect(chunkedResponse.contains("200 OK"))
+        #expect(chunkedResponse.contains("\"id\":99"))
+
+        let sseHead = try readInitialSSEResponse(port: port, token: token1, sessionId: sessionId)
+        #expect(sseHead.contains("HTTP/1.1 200 OK"))
+        #expect(sseHead.contains("text/event-stream"))
+        #expect(sseHead.contains(": connected"))
+
+        // 12. DELETE /mcp terminates session -> follow-up POST returns 404
+        var delReq = URLRequest(url: mcpURL)
+        delReq.httpMethod = "DELETE"
+        delReq.setValue("Bearer \(token1)", forHTTPHeaderField: "Authorization")
+        delReq.setValue(sessionId, forHTTPHeaderField: "Mcp-Session-Id")
+        let (_, delResp) = try await URLSession.shared.data(for: delReq)
+        #expect((delResp as? HTTPURLResponse)?.statusCode == 204)
+
+        let (_, staleResp) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: sessionId,
+            payload: .object(["jsonrpc": .string("2.0"), "id": .int(7), "method": .string("ping")])
+        )
+        #expect(staleResp.statusCode == 404)
+
+        // 13. Token rotation hot reload: old token rejected, new token accepted
+        let rotatedStatus: LANStatusResult = try await cdpClient.callTyped(
+            method: "lan.update",
+            params: LANUpdateParams(rotateToken: true)
+        )
+        let token2 = rotatedStatus.config.token
+        #expect(token2 != token1)
+        #expect(rotatedStatus.listeningPort == port)
+
+        let (_, oldTokenResp) = try await postMCP(
+            url: mcpURL,
+            token: token1,
+            sessionId: nil,
+            payload: .object(["jsonrpc": .string("2.0"), "id": .int(8), "method": .string("ping")])
+        )
+        #expect(oldTokenResp.statusCode == 401)
+
+        let (newTokenJSON, newTokenResp) = try await postMCP(
+            url: mcpURL,
+            token: token2,
+            sessionId: nil,
+            payload: .object(["jsonrpc": .string("2.0"), "id": .int(9), "method": .string("ping")])
+        )
+        #expect(newTokenResp.statusCode == 200)
+        #expect(newTokenJSON["id"]?.intValue == 9)
+
+        // 14. Disable stops listener
+        let disabledStatus: LANStatusResult = try await cdpClient.callTyped(
+            method: "lan.update",
+            params: LANUpdateParams(enabled: false)
+        )
+        #expect(disabledStatus.running == false)
+    }
+
+    private func postMCP(
+        url: URL,
+        token: String,
+        sessionId: String?,
+        payload: JSONValue
+    ) async throws -> (JSONValue, HTTPURLResponse) {
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let sessionId {
+            req.setValue(sessionId, forHTTPHeaderField: "Mcp-Session-Id")
+        }
+        req.httpBody = try CDPCodec.encoder.encode(payload)
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let http = try #require(response as? HTTPURLResponse)
+        if data.isEmpty {
+            return (.null, http)
+        }
+        let decoded = try CDPCodec.decoder.decode(JSONValue.self, from: data)
+        return (decoded, http)
+    }
+
+    private func makeChunkedMCPPingRequest(token: String, sessionId: String) -> String {
+        let body = "{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}"
+        let mid = body.index(body.startIndex, offsetBy: body.count / 2)
+        let p1 = String(body[..<mid])
+        let p2 = String(body[mid...])
+        return "POST /mcp HTTP/1.1\r\n" +
+            "Host: 127.0.0.1\r\n" +
+            "Authorization: Bearer \(token)\r\n" +
+            "Mcp-Session-Id: \(sessionId)\r\n" +
+            "Content-Type: application/json\r\n" +
+            "Transfer-Encoding: chunked\r\n" +
+            "Connection: close\r\n\r\n" +
+            "\(String(p1.utf8.count, radix: 16))\r\n\(p1)\r\n" +
+            "\(String(p2.utf8.count, radix: 16))\r\n\(p2)\r\n" +
+            "0\r\n\r\n"
+    }
+
+    private func connectLoopback(port: UInt16) throws -> Int32 {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else {
+            throw CastorError(code: .internalError, message: "socket() failed")
+        }
+        var tv = timeval(tv_sec: 3, tv_usec: 0)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let rc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                Darwin.connect(fd, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard rc == 0 else {
+            Darwin.close(fd)
+            throw CastorError(code: .internalError, message: "connect() failed: errno=\(errno)")
+        }
+        return fd
+    }
+
+    private func sendRawHTTPRequest(port: UInt16, rawHTTP: String) throws -> String {
+        let fd = try connectLoopback(port: port)
+        defer { Darwin.close(fd) }
+        let out = Data(rawHTTP.utf8)
+        out.withUnsafeBytes { raw in
+            _ = Darwin.write(fd, raw.baseAddress!, raw.count)
+        }
+        var collected = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = Darwin.read(fd, &buf, buf.count)
+            if n > 0 {
+                collected.append(contentsOf: buf[0..<n])
+            } else {
+                break
+            }
+        }
+        return String(data: collected, encoding: .utf8) ?? ""
+    }
+
+    private func readInitialSSEResponse(port: UInt16, token: String, sessionId: String) throws -> String {
+        let fd = try connectLoopback(port: port)
+        defer { Darwin.close(fd) }
+        let rawHTTP = "GET /mcp HTTP/1.1\r\n" +
+            "Host: 127.0.0.1\r\n" +
+            "Authorization: Bearer \(token)\r\n" +
+            "Accept: text/event-stream\r\n" +
+            "Mcp-Session-Id: \(sessionId)\r\n\r\n"
+        let out = Data(rawHTTP.utf8)
+        out.withUnsafeBytes { raw in
+            _ = Darwin.write(fd, raw.baseAddress!, raw.count)
+        }
+        var collected = Data()
+        var buf = [UInt8](repeating: 0, count: 2048)
+        for _ in 0..<8 {
+            let n = Darwin.read(fd, &buf, buf.count)
+            if n > 0 {
+                collected.append(contentsOf: buf[0..<n])
+                if let text = String(data: collected, encoding: .utf8), text.contains(": connected") {
+                    return text
+                }
+            } else {
+                break
+            }
+        }
+        return String(data: collected, encoding: .utf8) ?? ""
     }
 }

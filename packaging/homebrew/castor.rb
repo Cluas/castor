@@ -1,5 +1,5 @@
 cask "castor" do
-  version "0.1.4"
+  version "0.1.5"
   sha256 :no_check
 
   url "https://github.com/Cluas/castor/releases/download/v#{version}/Castor-#{version}-arm64.dmg"

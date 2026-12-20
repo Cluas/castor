@@ -118,6 +118,36 @@ func printTaskDetail(_ detail: TaskDetailResult, json: Bool) {
     }
 }
 
+func printLANStatus(_ status: LANStatusResult, json: Bool) {
+    if json {
+        printJSON(status)
+        return
+    }
+    let stateLabel = status.running ? "running" : (status.config.enabled ? "error" : "disabled")
+    print("LAN Access: \(stateLabel)")
+    let effectivePort = status.listeningPort ?? status.config.port
+    print("Bind Mode:  \(status.config.bindMode.rawValue) (port \(effectivePort))")
+    if status.config.bindMode == .loopbackOnly {
+        print("Endpoint:   http://127.0.0.1:\(effectivePort)/mcp")
+    } else if let ip = status.lanAddresses.first {
+        print("Endpoint:   http://\(ip):\(effectivePort)/mcp")
+    }
+    if !status.lanAddresses.isEmpty {
+        print("Addresses:  \(status.lanAddresses.joined(separator: ", "))")
+    }
+    if let err = status.lastError, !err.isEmpty {
+        print("Error:      \(err)")
+    }
+    if !status.config.token.isEmpty {
+        let tok = status.config.token
+        let masked = tok.count > 12 ? "\(tok.prefix(8))...\(tok.suffix(4))" : "(set)"
+        print("Token:      \(masked)")
+    }
+    print("Allowed:    \(status.config.allowedFolders.isEmpty ? "(none)" : status.config.allowedFolders.joined(separator: ", "))")
+    print("Default:    \(status.config.defaultWorkspaceDir ?? "(none)")")
+    print("Sessions:   \(status.activeSessionCount)")
+}
+
 func runDoctor(dryRun: Bool, json: Bool) async -> Int32 {
     let home = CastorPaths.homeDir()
     let sock = CastorPaths.socketPath()
@@ -471,6 +501,45 @@ func runCLI(args: [String]) async -> Int32 {
 
         case .doctor(let dryRun, let json):
             return await runDoctor(dryRun: dryRun, json: json)
+
+        case .lanStatus(let json):
+            let client = makeClient()
+            let res: LANStatusResult = try await client.callTyped(method: "lan.status", timeoutSec: 15.0)
+            printLANStatus(res, json: json)
+            return 0
+
+        case .lanEnable(let port, let allowedDirs, let defaultDir, let loopbackOnly, let json):
+            let client = makeClient()
+            let params = LANUpdateParams(
+                enabled: true,
+                port: port,
+                bindMode: loopbackOnly ? .loopbackOnly : .allInterfaces,
+                allowedFolders: allowedDirs?.map(CastorPaths.canonicalPath),
+                defaultWorkspaceDir: defaultDir.map(CastorPaths.canonicalPath)
+            )
+            let res: LANStatusResult = try await client.callTyped(method: "lan.update", params: params, timeoutSec: 15.0)
+            printLANStatus(res, json: json)
+            return res.running ? 0 : 1
+
+        case .lanDisable(let json):
+            let client = makeClient()
+            let res: LANStatusResult = try await client.callTyped(
+                method: "lan.update",
+                params: LANUpdateParams(enabled: false),
+                timeoutSec: 15.0
+            )
+            printLANStatus(res, json: json)
+            return 0
+
+        case .lanRotateToken(let json):
+            let client = makeClient()
+            let res: LANStatusResult = try await client.callTyped(
+                method: "lan.update",
+                params: LANUpdateParams(rotateToken: true),
+                timeoutSec: 15.0
+            )
+            printLANStatus(res, json: json)
+            return 0
 
         case .onboard, .console:
             // Handled synchronously before entering async Task.

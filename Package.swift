@@ -29,7 +29,7 @@ let package = Package(
         ),
         .target(
             name: "CastorDaemon",
-            dependencies: ["CastorProtocol"]
+            dependencies: ["CastorProtocol", "CastorMCP"]
         ),
         .target(
             name: "CastorMCP",

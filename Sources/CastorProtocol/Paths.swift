@@ -22,6 +22,10 @@ public enum CastorPaths {
         homeDir(environment: environment).appendingPathComponent("state.db", isDirectory: false)
     }
 
+    public static func lanConfigPath(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        homeDir(environment: environment).appendingPathComponent("lan.json", isDirectory: false)
+    }
+
     public static func logsDir(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
         homeDir(environment: environment).appendingPathComponent("logs", isDirectory: true)
     }

@@ -46,6 +46,10 @@ public enum CLICommand: Sendable, Equatable {
     case uninstallDaemon(dryRun: Bool)
     case setupAgent(agent: AgentTarget, binaryPath: String?, dryRun: Bool)
     case doctor(dryRun: Bool, json: Bool)
+    case lanStatus(json: Bool)
+    case lanEnable(port: UInt16?, allowedDirs: [String]?, defaultDir: String?, loopbackOnly: Bool, json: Bool)
+    case lanDisable(json: Bool)
+    case lanRotateToken(json: Bool)
     case onboard(step: Int?, noOpenSettings: Bool, snapshotPath: String?, hud: Bool = false, lang: String? = nil)
     case console(tab: String?, snapshotPath: String?, showNewTask: Bool = false, lang: String? = nil)
 }
@@ -123,6 +127,12 @@ public enum CLIParser {
       doctor [--dry-run] [--json]
           Check daemon health, TCC accessibility trust, Gemini.app, and socket permissions.
 
+      lan status [--json]
+      lan enable [--port <N>] [--allow-dir <path>]... [--default-dir <path>] [--loopback] [--json]
+      lan disable [--json]
+      lan rotate-token [--json]
+          Manage optional Streamable HTTP MCP gateway for LAN clients.
+
       onboard [--step <1|2>] [--no-open-settings] [--snapshot <path>] [--hud] [--lang <auto|en|zh>]
           Launch the interactive Castor setup window (drag-to-Accessibility & agent setup).
 
@@ -170,6 +180,8 @@ public enum CLIParser {
             return try parseSetupAgent(rest)
         case "doctor":
             return try parseDoctor(rest)
+        case "lan":
+            return try parseLAN(rest)
         case "onboard", "setup-gui":
             return try parseOnboard(rest)
         case "console", "ui":
@@ -652,6 +664,84 @@ public enum CLIParser {
             }
         }
         return .doctor(dryRun: dryRun, json: json)
+    }
+
+    private static func parseLAN(_ args: [String]) throws -> CLICommand {
+        let sub = args.first ?? "status"
+        let rest = args.isEmpty ? [] : Array(args.dropFirst())
+
+        switch sub {
+        case "status":
+            var json = false
+            for arg in rest {
+                if arg == "--json" { json = true }
+                else { throw CLIParseError.invalidArgument("Unexpected option '\(arg)' for lan status") }
+            }
+            return .lanStatus(json: json)
+
+        case "disable":
+            var json = false
+            for arg in rest {
+                if arg == "--json" { json = true }
+                else { throw CLIParseError.invalidArgument("Unexpected option '\(arg)' for lan disable") }
+            }
+            return .lanDisable(json: json)
+
+        case "rotate-token":
+            var json = false
+            for arg in rest {
+                if arg == "--json" { json = true }
+                else { throw CLIParseError.invalidArgument("Unexpected option '\(arg)' for lan rotate-token") }
+            }
+            return .lanRotateToken(json: json)
+
+        case "enable":
+            var port: UInt16?
+            var allowedDirs: [String] = []
+            var defaultDir: String?
+            var loopbackOnly = false
+            var json = false
+            var i = 0
+            while i < rest.count {
+                switch rest[i] {
+                case "--port", "-p":
+                    let raw = try nextValue(rest, index: &i, flag: rest[i])
+                    guard let val = UInt16(raw), val >= 1024 else {
+                        throw CLIParseError.invalidArgument("--port must be an integer between 1024 and 65535, got '\(raw)'")
+                    }
+                    port = val
+                case "--allow-dir":
+                    let raw = try nextValue(rest, index: &i, flag: "--allow-dir")
+                    guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw CLIParseError.invalidArgument("--allow-dir must not be empty")
+                    }
+                    allowedDirs.append(raw)
+                case "--default-dir":
+                    let raw = try nextValue(rest, index: &i, flag: "--default-dir")
+                    guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        throw CLIParseError.invalidArgument("--default-dir must not be empty")
+                    }
+                    defaultDir = raw
+                case "--loopback":
+                    loopbackOnly = true
+                case "--json":
+                    json = true
+                default:
+                    throw CLIParseError.invalidArgument("Unexpected option '\(rest[i])' for lan enable")
+                }
+                i += 1
+            }
+            return .lanEnable(
+                port: port,
+                allowedDirs: allowedDirs.isEmpty ? nil : allowedDirs,
+                defaultDir: defaultDir,
+                loopbackOnly: loopbackOnly,
+                json: json
+            )
+
+        default:
+            throw CLIParseError.unknownCommand("lan \(sub)")
+        }
     }
 
     private static func parseOnboard(_ args: [String]) throws -> CLICommand {

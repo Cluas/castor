@@ -1,3 +1,4 @@
+import CastorMCP
 import CastorProtocol
 import Foundation
 import os
@@ -6,6 +7,7 @@ public final class DaemonService: @unchecked Sendable {
     public static let version = CastorVersion.current
 
     public let socketURL: URL
+    public let lanConfigURL: URL
     public let scheduler: SlotScheduler
     public let supervisor: TaskSupervisor
 
@@ -14,6 +16,13 @@ public final class DaemonService: @unchecked Sendable {
     private let daemonVersion: String
     private let startedAt: Date
     private var server: UnixSocketServer?
+
+    private struct LANRuntimeState: Sendable {
+        var config: LANConfig
+        var gateway: LANHTTPGateway?
+        var lastError: String?
+    }
+    private let lanLock: OSAllocatedUnfairLock<LANRuntimeState>
 
     private struct CachedModelEntry: Sendable {
         var models: [String]
@@ -40,12 +49,19 @@ public final class DaemonService: @unchecked Sendable {
         store: any CastorStoring,
         ax: any AXDriving,
         socketURL: URL = CastorPaths.socketPath(),
+        lanConfigURL: URL? = nil,
         supervisorConfig: TaskSupervisorConfig = TaskSupervisorConfig(),
         daemonVersion: String = DaemonService.version
     ) {
         self.store = store
         self.ax = ax
         self.socketURL = socketURL
+        let resolvedLANConfigURL = lanConfigURL ?? socketURL
+            .deletingLastPathComponent()
+            .appendingPathComponent("lan.json", isDirectory: false)
+        self.lanConfigURL = resolvedLANConfigURL
+        let initialLANConfig = LANConfigStore.load(from: resolvedLANConfigURL)
+        self.lanLock = OSAllocatedUnfairLock(initialState: LANRuntimeState(config: initialLANConfig))
         self.daemonVersion = daemonVersion
         self.startedAt = Date()
         let scheduler = SlotScheduler(
@@ -93,6 +109,8 @@ public final class DaemonService: @unchecked Sendable {
             }
             throw error
         }
+
+        await startLANGatewayIfEnabled()
     }
 
     public func stop() async {
@@ -108,6 +126,7 @@ public final class DaemonService: @unchecked Sendable {
             await server.stop()
             self.server = nil
         }
+        await stopLANGateway()
         await supervisor.stop()
 
         for cont in continuations {
@@ -139,6 +158,15 @@ public final class DaemonService: @unchecked Sendable {
             case "daemon.health":
                 let health = try await handleDaemonHealth()
                 return .response(try okResponse(id: request.id, value: health))
+
+            case "lan.status":
+                let lanStatus = makeLANStatusResult()
+                return .response(try okResponse(id: request.id, value: lanStatus))
+
+            case "lan.update":
+                let params = try decodeOptionalParams(LANUpdateParams.self, from: request.params) ?? LANUpdateParams()
+                let lanStatus = try await handleLANUpdate(params)
+                return .response(try okResponse(id: request.id, value: lanStatus))
 
             case "mount.resolve":
                 let params = try decodeRequiredParams(MountResolveParams.self, from: request.params)
@@ -237,6 +265,9 @@ public final class DaemonService: @unchecked Sendable {
         let alias = sys.activeUserAlias ?? "default"
         let slots = (try? await store.listSlots(accountAlias: alias)) ?? []
         let idleCount = slots.filter { $0.status == .idle }.count
+        let lanSnapshot = lanLock.withLock { state in
+            (running: state.gateway?.isRunning ?? false, port: state.gateway?.listeningPort)
+        }
 
         return DaemonHealthResult(
             daemonVersion: daemonVersion,
@@ -250,8 +281,205 @@ public final class DaemonService: @unchecked Sendable {
             activeUserAlias: sys.activeUserAlias,
             connectedFolders: sys.connectedFolders,
             activeTaskCount: activeCount,
-            idleSlotCount: idleCount
+            idleSlotCount: idleCount,
+            lanRunning: lanSnapshot.running,
+            lanPort: lanSnapshot.port
         )
+    }
+
+    // MARK: - LAN Gateway Management
+
+    private func makeLANWorkspacePolicy(from config: LANConfig) -> MCPWorkspacePolicy {
+        MCPWorkspacePolicy(
+            allowedFolders: config.allowedFolders,
+            defaultWorkspaceDir: config.defaultWorkspaceDir
+        )
+    }
+
+    private func startLANGatewayIfEnabled() async {
+        var config = LANConfigStore.load(from: lanConfigURL)
+        if config.enabled && config.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            config.token = LANConfigStore.generateToken()
+            try? LANConfigStore.save(config, to: lanConfigURL)
+        }
+        let finalConfig = config
+        lanLock.withLock { state in
+            state.config = finalConfig
+            state.lastError = nil
+        }
+        guard finalConfig.enabled else { return }
+        await restartLANGateway(with: finalConfig)
+    }
+
+    private func stopLANGateway() async {
+        let gw = lanLock.withLock { state -> LANHTTPGateway? in
+            let current = state.gateway
+            state.gateway = nil
+            state.lastError = nil
+            return current
+        }
+        if let gw {
+            await gw.stop()
+        }
+    }
+
+    private func restartLANGateway(with config: LANConfig) async {
+        let oldGateway = lanLock.withLock { state -> LANHTTPGateway? in
+            let prev = state.gateway
+            state.gateway = nil
+            return prev
+        }
+        if let oldGateway {
+            await oldGateway.stop()
+        }
+
+        let gw = LANHTTPGateway(
+            client: InProcessCDPClient(daemon: self),
+            serverVersion: daemonVersion,
+            token: config.token,
+            policy: makeLANWorkspacePolicy(from: config),
+            healthProvider: { [weak self] in
+                guard let self else { return nil }
+                return try? await self.handleDaemonHealth()
+            }
+        )
+        do {
+            _ = try await gw.start(
+                port: config.port,
+                bindMode: config.bindMode,
+                advertiseBonjour: config.advertiseBonjour
+            )
+            lanLock.withLock { state in
+                state.gateway = gw
+                state.lastError = nil
+            }
+        } catch {
+            await gw.stop()
+            lanLock.withLock { state in
+                state.gateway = nil
+                state.lastError = error.localizedDescription
+            }
+        }
+    }
+
+    private static func computeNextLANConfig(
+        old: LANConfig,
+        params: LANUpdateParams,
+        listenerActive: Bool
+    ) -> (config: LANConfig, needsRestart: Bool) {
+        var updated = old
+        if let enabled = params.enabled {
+            updated.enabled = enabled
+        }
+        if let port = params.port {
+            updated.port = port
+        }
+        if let bindMode = params.bindMode {
+            updated.bindMode = bindMode
+        }
+        if let advertiseBonjour = params.advertiseBonjour {
+            updated.advertiseBonjour = advertiseBonjour
+        }
+        if let rawAllowed = params.allowedFolders {
+            updated.allowedFolders = dedupeFolderPaths(rawAllowed)
+        }
+        if params.clearDefaultWorkspace == true {
+            updated.defaultWorkspaceDir = nil
+        } else if let rawDef = params.defaultWorkspaceDir {
+            let trimmed = rawDef.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty {
+                updated.defaultWorkspaceDir = nil
+            } else {
+                let canon = LANConfigStore.normalizeFolderRoot(trimmed)
+                updated.defaultWorkspaceDir = canon
+                if !LANConfigStore.isPathAllowed(canon, allowedFolders: updated.allowedFolders) {
+                    updated.allowedFolders = dedupeFolderPaths(updated.allowedFolders + [canon])
+                }
+            }
+        }
+        if let currentDef = updated.defaultWorkspaceDir,
+           !LANConfigStore.isPathAllowed(currentDef, allowedFolders: updated.allowedFolders) {
+            updated.defaultWorkspaceDir = nil
+        }
+        if params.rotateToken == true ||
+            (updated.enabled && updated.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+            updated.token = LANConfigStore.generateToken()
+        }
+
+        let needsRestart = updated.enabled && (
+            !old.enabled ||
+            !listenerActive ||
+            (params.port != nil && updated.port != old.port) ||
+            updated.bindMode != old.bindMode ||
+            updated.advertiseBonjour != old.advertiseBonjour
+        )
+        return (updated, needsRestart)
+    }
+
+    private func handleLANUpdate(_ params: LANUpdateParams) async throws -> LANStatusResult {
+        if let port = params.port, port != 0 && port < 1024 {
+            throw CastorError(code: .invalidArgs, message: "LAN port must be 0 or >= 1024")
+        }
+
+        let transition: (config: LANConfig, needsRestart: Bool) = lanLock.withLock { state in
+            let next = Self.computeNextLANConfig(
+                old: state.config,
+                params: params,
+                listenerActive: state.gateway?.isRunning ?? false
+            )
+            state.config = next.config
+            return next
+        }
+
+        try LANConfigStore.save(transition.config, to: lanConfigURL)
+
+        if !transition.config.enabled {
+            await stopLANGateway()
+        } else if transition.needsRestart {
+            await restartLANGateway(with: transition.config)
+        } else if let gw = lanLock.withLock({ $0.gateway }) {
+            gw.updateRuntimePolicy(
+                token: transition.config.token,
+                policy: makeLANWorkspacePolicy(from: transition.config)
+            )
+        }
+
+        return makeLANStatusResult()
+    }
+
+    private func makeLANStatusResult() -> LANStatusResult {
+        let snapshot = lanLock.withLock { state in
+            (
+                config: state.config,
+                running: state.gateway?.isRunning ?? false,
+                port: state.gateway?.listeningPort,
+                sessions: state.gateway?.activeSessionCount ?? 0,
+                lastError: state.lastError
+            )
+        }
+        return LANStatusResult(
+            config: snapshot.config,
+            running: snapshot.running,
+            listeningPort: snapshot.port,
+            lanAddresses: LANConfigStore.detectLANAddresses(),
+            hostname: LANConfigStore.localHostname(),
+            activeSessionCount: snapshot.sessions,
+            lastError: snapshot.lastError
+        )
+    }
+
+    private static func dedupeFolderPaths(_ rawPaths: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for raw in rawPaths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            let canon = LANConfigStore.normalizeFolderRoot(trimmed)
+            if seen.insert(canon).inserted {
+                result.append(canon)
+            }
+        }
+        return result
     }
 
     private func handleModelsList(refresh: Bool) async -> ModelListResult {

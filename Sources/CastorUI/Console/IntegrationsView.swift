@@ -22,6 +22,7 @@ public struct IntegrationsView: View {
                 runtimeAndPermissionsSection
                 appVersionAndUpdatesCard
                 connectedFoldersSection
+                lanAccessCard
                 hostAgentsSection
                 quickstartStrip
             }
@@ -458,6 +459,442 @@ public struct IntegrationsView: View {
                     }
                 }
             }
+        }
+    }
+
+    // MARK: - LAN Access Card
+
+    private var lanEnabled: Bool {
+        store.lanStatus?.config.enabled ?? false
+    }
+
+    private var lanAccessCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            lanHeaderRow
+
+            if let err = store.lanStatus?.lastError, !err.isEmpty, lanEnabled {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ConsolePalette.coral)
+                    Text(err)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ConsolePalette.coral)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(ConsolePalette.coral.opacity(0.12))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.coral.opacity(0.32), lineWidth: 0.75))
+                )
+            }
+
+            if lanEnabled {
+                Rectangle()
+                    .fill(ConsolePalette.subtleDivider)
+                    .frame(height: 1)
+
+                lanEndpointSection
+                lanTokenSection
+                lanFoldersSection
+                lanSnippetSection
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(ConsolePalette.cardFill)
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
+        )
+    }
+
+    private var lanHeaderRow: some View {
+        let running = store.lanStatus?.running ?? false
+        let port = store.lanEffectivePort
+        let badgeTitle: String = {
+            if !lanEnabled { return L("Off", zh: "未开启") }
+            if running { return L("Listening :\(port)", zh: "监听中 :\(port)") }
+            return L("Unavailable", zh: "未就绪")
+        }()
+        let badgeTint: Color = {
+            if !lanEnabled { return ConsolePalette.textMuted }
+            return running ? ConsolePalette.emerald : ConsolePalette.amber
+        }()
+
+        return HStack(spacing: 10) {
+            Image(systemName: "bonjour")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(lanEnabled && running ? ConsolePalette.emerald : ConsolePalette.cyanGlow)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(L("LAN Access (Remote MCP)", zh: "局域网共享（Remote MCP）"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ConsolePalette.textPrimary)
+
+                    Text(badgeTitle)
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(badgeTint)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(badgeTint.opacity(0.14)))
+                }
+
+                Text(L(
+                    "Allow other computers on your local network to dispatch tasks over Streamable HTTP.",
+                    zh: "允许同一局域网下的其他电脑（Linux / Windows / Mac）通过带令牌的 HTTP MCP 共享本机 Gemini 能力。"
+                ))
+                    .font(.system(size: 11))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 8)
+
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { store.lanStatus?.config.enabled ?? false },
+                    set: { store.setLANEnabled($0) }
+                )
+            )
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .tint(ConsolePalette.emerald)
+            .disabled(!store.daemonConnected || store.isUpdatingLAN)
+        }
+    }
+
+    private var lanEndpointSection: some View {
+        let bindMode = store.lanStatus?.config.bindMode ?? .allInterfaces
+        let endpoint = store.lanEndpointURL
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(L("Endpoint", zh: "接入地址"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                    .frame(width: 68, alignment: .leading)
+
+                Text(endpoint)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(ConsolePalette.cyanGlow)
+                    .textSelection(.enabled)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: 6)
+
+                ConsoleActionButton(
+                    store.copiedTextFeedback == "lan_url" ? L("Copied", zh: "已复制") : L("Copy URL", zh: "复制地址"),
+                    icon: store.copiedTextFeedback == "lan_url" ? "checkmark" : "doc.on.doc",
+                    style: .glass,
+                    compact: true
+                ) {
+                    store.copyText(endpoint, label: "lan_url")
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text(L("Port", zh: "端口"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                    .frame(width: 68, alignment: .leading)
+
+                TextField("17890", text: $store.lanPortDraft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(ConsolePalette.textPrimary)
+                    .frame(width: 68)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.black.opacity(0.30))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                    )
+                    .onSubmit {
+                        store.applyLANPort()
+                    }
+
+                ConsoleActionButton(L("Apply", zh: "应用"), style: .glass, compact: true, disabled: store.isUpdatingLAN) {
+                    store.applyLANPort()
+                }
+
+                Spacer()
+
+                HStack(spacing: 4) {
+                    lanBindButton(mode: .allInterfaces, label: L("LAN (0.0.0.0)", zh: "局域网 (0.0.0.0)"), active: bindMode == .allInterfaces)
+                    lanBindButton(mode: .loopbackOnly, label: L("Local (127.0.0.1)", zh: "仅本机 (127.0.0.1)"), active: bindMode == .loopbackOnly)
+                }
+                .padding(2.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.black.opacity(0.25))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                )
+            }
+        }
+    }
+
+    private func lanBindButton(mode: LANBindMode, label: String, active: Bool) -> some View {
+        Button {
+            if !store.isUpdatingLAN && store.lanStatus?.config.bindMode != mode {
+                store.setLANBindMode(mode)
+            }
+        } label: {
+            Text(label)
+                .font(.system(size: 10.5, weight: active ? .semibold : .medium, design: .monospaced))
+                .foregroundStyle(active ? .white : ConsolePalette.textSecondary)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(active ? ConsolePalette.cyanGlow.opacity(0.20) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var lanTokenSection: some View {
+        let rawToken = store.lanStatus?.config.token ?? ""
+        let maskedToken: String = {
+            if rawToken.isEmpty { return L("Generating...", zh: "生成中...") }
+            if store.lanShowToken { return rawToken }
+            if rawToken.count > 12 {
+                return "\(rawToken.prefix(8))••••••••••••••••\(rawToken.suffix(4))"
+            }
+            return "••••••••••••••••"
+        }()
+
+        return HStack(spacing: 8) {
+            Text(L("Token", zh: "访问令牌"))
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(ConsolePalette.textSecondary)
+                .frame(width: 68, alignment: .leading)
+
+            Text(maskedToken)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(ConsolePalette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.black.opacity(0.30))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                )
+
+            ConsoleActionButton(
+                store.lanShowToken ? L("Hide", zh: "隐藏") : L("Show", zh: "显示"),
+                icon: store.lanShowToken ? "eye.slash" : "eye",
+                style: .glass,
+                compact: true,
+                disabled: rawToken.isEmpty
+            ) {
+                store.lanShowToken.toggle()
+            }
+
+            ConsoleActionButton(
+                store.copiedTextFeedback == "lan_token" ? L("Copied", zh: "已复制") : L("Copy", zh: "复制"),
+                icon: store.copiedTextFeedback == "lan_token" ? "checkmark" : "doc.on.doc",
+                style: .glass,
+                compact: true,
+                disabled: rawToken.isEmpty
+            ) {
+                store.copyText(rawToken, label: "lan_token")
+            }
+
+            ConsoleActionButton(
+                L("Rotate", zh: "重置"),
+                icon: "arrow.triangle.2.circlepath",
+                style: .glass,
+                compact: true,
+                disabled: store.isUpdatingLAN
+            ) {
+                store.rotateLANToken()
+            }
+        }
+    }
+
+    private var lanFoldersSection: some View {
+        let folders = store.availableConnectedFolders
+        let allowed = store.lanStatus?.config.allowedFolders ?? []
+        let defaultDir = store.lanStatus?.config.defaultWorkspaceDir.map(LANConfigStore.normalizeFolderRoot)
+
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text(L("Allowed LAN Folders", zh: "允许局域网访问的目录"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                Spacer()
+                Text(L("Click a folder to allow; star sets default when client omits dir", zh: "点击勾选目录；星标设为客户端省略 dir 时的默认目录"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ConsolePalette.textMuted)
+            }
+
+            if folders.isEmpty {
+                Text(L(
+                    "Connect at least one folder in Gemini Settings first.",
+                    zh: "请先在 Gemini 设置中关联至少一个项目目录。"
+                ))
+                    .font(.system(size: 11))
+                    .foregroundStyle(ConsolePalette.amber)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 7) {
+                    ForEach(folders, id: \.self) { folder in
+                        let canon = LANConfigStore.normalizeFolderRoot(folder)
+                        let isAllowed = allowed.contains { LANConfigStore.normalizeFolderRoot($0) == canon }
+                        let isDefault = (defaultDir == canon)
+                        lanFolderTile(folder: folder, isAllowed: isAllowed, isDefault: isDefault)
+                    }
+                }
+
+                if allowed.isEmpty {
+                    Text(L(
+                        "No folder is currently selected — remote dispatch requests will be denied until at least one folder is allowed.",
+                        zh: "当前未勾选任何目录——出于安全限制，所有来自局域网的任务派发都将被拒绝，直到至少勾选一个目录。"
+                    ))
+                        .font(.system(size: 11))
+                        .foregroundStyle(ConsolePalette.amber)
+                        .padding(.top, 2)
+                }
+            }
+        }
+    }
+
+    private func lanFolderTile(folder: String, isAllowed: Bool, isDefault: Bool) -> some View {
+        HStack(spacing: 7) {
+            Button {
+                store.toggleLANAllowedFolder(folder)
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: isAllowed ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(isAllowed ? ConsolePalette.emerald : ConsolePalette.textMuted)
+
+                    Text(ConsolePathFormatter.tilde(folder))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(isAllowed ? ConsolePalette.textPrimary : ConsolePalette.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isUpdatingLAN)
+
+            Button {
+                store.setLANDefaultWorkspace(isDefault ? nil : folder)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: isDefault ? "star.fill" : "star")
+                        .font(.system(size: 10))
+                    if isDefault {
+                        Text(L("Default", zh: "默认"))
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(isDefault ? ConsolePalette.amber : ConsolePalette.textMuted)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(isDefault ? ConsolePalette.amber.opacity(0.14) : Color.white.opacity(0.05)))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isUpdatingLAN)
+            .help(L("Use as default workspace when client omits dir", zh: "当客户端未指定 dir 时默认使用此目录"))
+        }
+        .help(folder)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isAllowed ? Color.white.opacity(0.055) : Color.black.opacity(0.22))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(isAllowed ? ConsolePalette.emerald.opacity(0.35) : ConsolePalette.cardBorder, lineWidth: 0.75)
+                )
+        )
+    }
+
+    private var lanSnippetSection: some View {
+        let snippet = store.lanClientSnippet(format: store.lanSnippetFormat)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text(L("Client Config", zh: "客户端配置"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+
+                HStack(spacing: 4) {
+                    ForEach(ConsoleStore.LANSnippetFormat.allCases, id: \.self) { fmt in
+                        let active = store.lanSnippetFormat == fmt
+                        Button {
+                            store.lanSnippetFormat = fmt
+                        } label: {
+                            Text(fmt.label)
+                                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                                .foregroundStyle(active ? .white : ConsolePalette.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(active ? ConsolePalette.cyanGlow.opacity(0.20) : Color.clear)
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(2)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.black.opacity(0.25))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                )
+
+                Spacer()
+
+                ConsoleActionButton(
+                    store.copiedTextFeedback == "lan_snippet" ? L("Copied", zh: "已复制") : L("Copy Config", zh: "复制配置"),
+                    icon: store.copiedTextFeedback == "lan_snippet" ? "checkmark" : "doc.on.doc",
+                    style: .glass,
+                    compact: true
+                ) {
+                    store.copyText(snippet, label: "lan_snippet")
+                }
+            }
+
+            Text(snippet)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(ConsolePalette.textPrimary)
+                .textSelection(.enabled)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.black.opacity(0.36))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                )
+
+            Text(L(
+                "Note: LAN traffic uses plain HTTP — enable only on trusted home/office networks or Tailscale/WireGuard.",
+                zh: "提示：局域网通信采用明文 HTTP，请仅在可信家庭/办公内网或 Tailscale / WireGuard 专网中开启。"
+            ))
+                .font(.system(size: 10.5))
+                .foregroundStyle(ConsolePalette.textMuted)
         }
     }
 

@@ -168,5 +168,60 @@ struct CastorProtocolTests {
         #expect(CastorPaths.homeDir(environment: env).path.hasSuffix("/custom-castor-home"))
         #expect(CastorPaths.socketPath(environment: env).path.hasSuffix("/custom-castor-home/daemon.sock"))
         #expect(CastorPaths.dbPath(environment: env).path.hasSuffix("/custom-castor-home/state.db"))
+        #expect(CastorPaths.lanConfigPath(environment: env).path.hasSuffix("/custom-castor-home/lan.json"))
+    }
+
+    @Test("LANConfigStore token generation, constant-time compare, permissions, and path policy")
+    func lanConfigStoreAndPathSecurity() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("castor-lan-proto-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        let token1 = LANConfigStore.generateToken()
+        let token2 = LANConfigStore.generateToken()
+        #expect(token1.hasPrefix("cst_"))
+        #expect(token1.count == 68)
+        #expect(token1 != token2)
+        #expect(LANConfigStore.constantTimeEqual(token1, token1))
+        #expect(!LANConfigStore.constantTimeEqual(token1, token2))
+        #expect(!LANConfigStore.constantTimeEqual(token1, token1 + "x"))
+
+        let allowedDir = tempRoot.appendingPathComponent("allowed", isDirectory: true)
+        let nestedDir = allowedDir.appendingPathComponent("sub/project", isDirectory: true)
+        let siblingDir = tempRoot.appendingPathComponent("allowed2", isDirectory: true)
+        let secretDir = tempRoot.appendingPathComponent("secret", isDirectory: true)
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: siblingDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: secretDir, withIntermediateDirectories: true)
+
+        let symlinkEscape = allowedDir.appendingPathComponent("escape", isDirectory: false)
+        try fm.createSymbolicLink(at: symlinkEscape, withDestinationURL: secretDir)
+
+        let allowed = [allowedDir.path]
+        #expect(LANConfigStore.isPathAllowed(allowedDir.path, allowedFolders: allowed))
+        #expect(LANConfigStore.isPathAllowed(nestedDir.path, allowedFolders: allowed))
+        #expect(!LANConfigStore.isPathAllowed(siblingDir.path, allowedFolders: allowed))
+        #expect(!LANConfigStore.isPathAllowed(allowedDir.path + "/../secret", allowedFolders: allowed))
+        #expect(!LANConfigStore.isPathAllowed(symlinkEscape.path, allowedFolders: allowed))
+        #expect(!LANConfigStore.isPathAllowed(nestedDir.path, allowedFolders: []))
+
+        let configURL = tempRoot.appendingPathComponent("nested-home/lan.json", isDirectory: false)
+        let cfg = LANConfig(
+            enabled: true,
+            port: 18421,
+            bindMode: .loopbackOnly,
+            token: token1,
+            allowedFolders: [allowedDir.path],
+            defaultWorkspaceDir: allowedDir.path,
+            advertiseBonjour: false
+        )
+        try LANConfigStore.save(cfg, to: configURL)
+        let loaded = LANConfigStore.load(from: configURL)
+        #expect(loaded == cfg)
+
+        let attrs = try fm.attributesOfItem(atPath: configURL.path)
+        let posix = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(posix == 0o600)
     }
 }

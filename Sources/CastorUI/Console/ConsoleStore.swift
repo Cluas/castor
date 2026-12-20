@@ -45,6 +45,20 @@ public final class ConsoleStore: ObservableObject {
         }
     }
 
+    public enum LANSnippetFormat: String, CaseIterable, Sendable {
+        case mcpJSON
+        case codexTOML
+        case curlTest
+
+        public var label: String {
+            switch self {
+            case .mcpJSON: return "Claude / Cursor"
+            case .codexTOML: return "Codex CLI"
+            case .curlTest: return "curl"
+            }
+        }
+    }
+
     public enum TaskFilter: String, CaseIterable, Sendable {
         case all
         case active
@@ -110,6 +124,13 @@ public final class ConsoleStore: ObservableObject {
     @Published public var pruneKeepPerMount: Int = 2
     @Published public var prunePreview: PoolPruneResult?
     @Published public var isPruning: Bool = false
+
+    // LAN gateway state
+    @Published public var lanStatus: LANStatusResult?
+    @Published public var isUpdatingLAN: Bool = false
+    @Published public var lanPortDraft: String = "17890"
+    @Published public var lanShowToken: Bool = false
+    @Published public var lanSnippetFormat: LANSnippetFormat = .mcpJSON
 
     public let newTaskDraft = NewTaskDraft()
     public let onboardingViewModel: OnboardingViewModel
@@ -399,6 +420,7 @@ public final class ConsoleStore: ObservableObject {
         }
 
         let currentSelectedId = selectedTaskId
+        let shouldFetchLAN = (!quiet || selectedTab == .integrations || lanStatus == nil)
 
         let snapshot = await Task.detached(priority: .userInitiated) {
             let client = UnixSocketClient(socketURL: socketURL)
@@ -415,10 +437,14 @@ public final class ConsoleStore: ObservableObject {
                 method: "pool.status",
                 timeoutSec: 3.0
             )
+            async let lanReq: LANStatusResult? = shouldFetchLAN
+                ? (try? client.callTyped(method: "lan.status", timeoutSec: 2.0))
+                : nil
 
             let health = await healthReq
             let list = await tasksReq
             let pool = await poolReq
+            let lan = await lanReq
 
             var detail: TaskDetailResult?
             if let currentSelectedId {
@@ -428,7 +454,7 @@ public final class ConsoleStore: ObservableObject {
                     timeoutSec: 3.0
                 )
             }
-            return (health, list, pool, detail)
+            return (health, list, pool, detail, lan)
         }.value
 
         let trustedNow = AXIsProcessTrusted()
@@ -460,6 +486,10 @@ public final class ConsoleStore: ObservableObject {
 
         if let pool = snapshot.2, poolStatus != pool {
             poolStatus = pool
+        }
+
+        if let lan = snapshot.4 {
+            applyLANStatus(lan)
         }
 
         if let detail = snapshot.3, detail.task.taskId == selectedTaskId {
@@ -955,6 +985,163 @@ public final class ConsoleStore: ObservableObject {
         }
     }
 
+    // MARK: - LAN Gateway Actions
+
+    private func applyLANStatus(_ status: LANStatusResult) {
+        let portChanged = lanStatus?.config.port != status.config.port
+        if lanStatus != status {
+            lanStatus = status
+        }
+        if portChanged || lanPortDraft.isEmpty {
+            lanPortDraft = String(status.config.port)
+        }
+    }
+
+    public var lanEffectivePort: UInt16 {
+        lanStatus?.listeningPort ?? lanStatus?.config.port ?? 17890
+    }
+
+    public var lanEndpointURL: String {
+        let port = lanEffectivePort
+        if lanStatus?.config.bindMode == .loopbackOnly {
+            return "http://127.0.0.1:\(port)/mcp"
+        }
+        if let ip = lanStatus?.lanAddresses.first, !ip.isEmpty {
+            return "http://\(ip):\(port)/mcp"
+        }
+        if let host = lanStatus?.hostname, !host.isEmpty {
+            let normalizedHost = host.contains(".") ? host : "\(host).local"
+            return "http://\(normalizedHost):\(port)/mcp"
+        }
+        return "http://127.0.0.1:\(port)/mcp"
+    }
+
+    public func lanClientSnippet(format: LANSnippetFormat) -> String {
+        let endpoint = lanEndpointURL
+        let rawToken = lanStatus?.config.token ?? ""
+        let tokenDisplay = rawToken.isEmpty ? "<YOUR_CASTOR_TOKEN>" : rawToken
+
+        switch format {
+        case .mcpJSON:
+            return """
+            {
+              "mcpServers": {
+                "castor": {
+                  "type": "http",
+                  "url": "\(endpoint)",
+                  "headers": {
+                    "Authorization": "Bearer \(tokenDisplay)"
+                  }
+                }
+              }
+            }
+            """
+        case .codexTOML:
+            return """
+            [mcp_servers.castor]
+            url = "\(endpoint)"
+            bearer_token = "\(tokenDisplay)"
+            """
+        case .curlTest:
+            return "curl -sS -X POST '\(endpoint)' -H 'Authorization: Bearer \(tokenDisplay)' -H 'Content-Type: application/json' -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}'"
+        }
+    }
+
+    public func setLANEnabled(_ enabled: Bool) {
+        updateLAN(LANUpdateParams(enabled: enabled), successToast: enabled
+            ? L("LAN Access enabled", zh: "已开启局域网共享")
+            : L("LAN Access disabled", zh: "已关闭局域网共享"))
+    }
+
+    public func setLANBindMode(_ mode: LANBindMode) {
+        updateLAN(LANUpdateParams(bindMode: mode), successToast: mode == .loopbackOnly
+            ? L("Bound to localhost only", zh: "已切换为仅本机回环监听")
+            : L("Bound to all LAN interfaces", zh: "已切换为局域网网卡监听"))
+    }
+
+    public func applyLANPort() {
+        let trimmed = lanPortDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let port = UInt16(trimmed), port >= 1024 else {
+            showToast(L("Port must be between 1024 and 65535", zh: "端口号须在 1024 到 65535 之间"), isError: true)
+            if let existing = lanStatus?.config.port {
+                lanPortDraft = String(existing)
+            }
+            return
+        }
+        updateLAN(LANUpdateParams(port: port), successToast: L("LAN port set to \(port)", zh: "局域网端口已设为 \(port)"))
+    }
+
+    public func toggleLANAllowedFolder(_ folder: String) {
+        var current = lanStatus?.config.allowedFolders ?? []
+        let canon = LANConfigStore.normalizeFolderRoot(folder)
+        if let idx = current.firstIndex(where: { LANConfigStore.normalizeFolderRoot($0) == canon }) {
+            current.remove(at: idx)
+        } else {
+            current.append(canon)
+        }
+        let currentDefault = lanStatus?.config.defaultWorkspaceDir.map(LANConfigStore.normalizeFolderRoot)
+        let shouldClearDefault = (currentDefault == canon && !current.contains(where: { LANConfigStore.normalizeFolderRoot($0) == canon }))
+        updateLAN(
+            LANUpdateParams(
+                allowedFolders: current,
+                clearDefaultWorkspace: shouldClearDefault ? true : nil
+            ),
+            successToast: L("Updated LAN allowed folders", zh: "已更新局域网允许目录")
+        )
+    }
+
+    public func setLANDefaultWorkspace(_ folder: String?) {
+        if let folder, !folder.isEmpty {
+            updateLAN(
+                LANUpdateParams(defaultWorkspaceDir: folder),
+                successToast: L("Default LAN workspace updated", zh: "已设置默认局域网工作区")
+            )
+        } else {
+            updateLAN(
+                LANUpdateParams(clearDefaultWorkspace: true),
+                successToast: L("Default LAN workspace cleared", zh: "已清除默认局域网工作区")
+            )
+        }
+    }
+
+    public func rotateLANToken() {
+        updateLAN(
+            LANUpdateParams(rotateToken: true),
+            successToast: L("Generated a new LAN access token", zh: "已轮换新的局域网访问令牌")
+        )
+    }
+
+    private func updateLAN(_ params: LANUpdateParams, successToast: String) {
+        guard !isSnapshot, !isUpdatingLAN else { return }
+        isUpdatingLAN = true
+        let socketURL = CastorPaths.socketPath()
+
+        Task { @MainActor [weak self] in
+            do {
+                let updated: LANStatusResult = try await Task.detached(priority: .userInitiated) {
+                    let client = UnixSocketClient(socketURL: socketURL)
+                    return try await client.callTyped(
+                        method: "lan.update",
+                        params: params,
+                        timeoutSec: 15.0
+                    )
+                }.value
+                guard let self else { return }
+                self.isUpdatingLAN = false
+                self.applyLANStatus(updated)
+                if let err = updated.lastError, !err.isEmpty {
+                    self.showToast(err, isError: true)
+                } else {
+                    self.showToast(successToast)
+                }
+            } catch {
+                guard let self else { return }
+                self.isUpdatingLAN = false
+                self.showToast(Self.describeError(error), isError: true)
+            }
+        }
+    }
+
     public func copyText(_ text: String, label: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -1213,6 +1400,22 @@ public final class ConsoleStore: ObservableObject {
         store.onboardingViewModel.daemonPid = 54985
         store.onboardingViewModel.activeUserAlias = "user1"
         store.onboardingViewModel.connectedFolders = ["\(home)/code", codeGeminiDock]
+        store.lanStatus = LANStatusResult(
+            config: LANConfig(
+                enabled: false,
+                port: 17890,
+                bindMode: .allInterfaces,
+                token: "",
+                allowedFolders: ["\(home)/code"],
+                defaultWorkspaceDir: nil,
+                advertiseBonjour: true
+            ),
+            running: false,
+            listeningPort: nil,
+            lanAddresses: ["192.0.2.10"],
+            hostname: "mac-studio.local",
+            activeSessionCount: 0
+        )
         store.updater.state = .upToDate(checkedAt: now)
 
         return store

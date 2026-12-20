@@ -209,6 +209,8 @@ public struct DaemonHealthResult: Codable, Sendable, Equatable {
     public var connectedFolders: [String]
     public var activeTaskCount: Int
     public var idleSlotCount: Int
+    public var lanRunning: Bool?
+    public var lanPort: UInt16?
 
     public init(
         daemonVersion: String,
@@ -222,7 +224,9 @@ public struct DaemonHealthResult: Codable, Sendable, Equatable {
         activeUserAlias: String?,
         connectedFolders: [String],
         activeTaskCount: Int,
-        idleSlotCount: Int
+        idleSlotCount: Int,
+        lanRunning: Bool? = nil,
+        lanPort: UInt16? = nil
     ) {
         self.daemonVersion = daemonVersion
         self.pid = pid
@@ -236,6 +240,8 @@ public struct DaemonHealthResult: Codable, Sendable, Equatable {
         self.connectedFolders = connectedFolders
         self.activeTaskCount = activeTaskCount
         self.idleSlotCount = idleSlotCount
+        self.lanRunning = lanRunning
+        self.lanPort = lanPort
     }
 }
 
