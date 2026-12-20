@@ -2,14 +2,19 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${CASTOR_VERSION:-0.1.2}"
+VERSION="${CASTOR_VERSION:-0.1.3}"
 OUT_APP="${1:-$ROOT_DIR/dist/Castor.app}"
 if [[ -n "${CASTOR_SIGN_IDENTITY:-}" ]]; then
   SIGN_IDENTITY="$CASTOR_SIGN_IDENTITY"
-elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"Castor Local Dev"'; then
-  SIGN_IDENTITY="Castor Local Dev"
 else
-  SIGN_IDENTITY="-"
+  DEV_ID_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/"Developer ID Application:/{print $2; exit}' || true)"
+  if [[ -n "$DEV_ID_IDENTITY" ]]; then
+    SIGN_IDENTITY="$DEV_ID_IDENTITY"
+  elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"Castor Local Dev"'; then
+    SIGN_IDENTITY="Castor Local Dev"
+  else
+    SIGN_IDENTITY="-"
+  fi
 fi
 
 cd "$ROOT_DIR"
@@ -85,7 +90,13 @@ cat > "$OUT_APP/Contents/Info.plist" <<EOF
 EOF
 
 echo "Signing $OUT_APP with identity '$SIGN_IDENTITY'..."
-codesign --force --deep --sign "$SIGN_IDENTITY" "$OUT_APP"
-codesign --verify --deep --strict "$OUT_APP"
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  codesign --force --deep --sign "-" "$OUT_APP"
+else
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$OUT_APP/Contents/MacOS/castor"
+  codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$OUT_APP"
+fi
+codesign --verify --deep --strict --verbose=2 "$OUT_APP"
+codesign -dr - "$OUT_APP"
 
 echo "Built and verified $OUT_APP"

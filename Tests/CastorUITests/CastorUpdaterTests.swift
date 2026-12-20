@@ -81,4 +81,51 @@ struct CastorUpdaterTests {
         #expect(CastorUpdater.detectInstallability(bundleURL: apps, isWritable: true).canInstallInPlace == true)
         #expect(CastorUpdater.detectInstallability(bundleURL: dmgMounted, isWritable: false).canInstallInPlace == false)
     }
+
+    @Test("shouldResetAccessibilityTCC preserves TCC when Designated Requirement matches across builds")
+    func tccResetPolicy() {
+        let devIDv1 = CastorUpdater.CodeSignSummary(
+            isAdHoc: false,
+            cdHash: "aaaa1111",
+            designatedRequirement: "anchor apple generic and identifier \"dev.castor.app\""
+        )
+        let devIDv2 = CastorUpdater.CodeSignSummary(
+            isAdHoc: false,
+            cdHash: "bbbb2222",
+            designatedRequirement: "anchor apple generic and identifier \"dev.castor.app\""
+        )
+        #expect(CastorUpdater.shouldResetAccessibilityTCC(old: devIDv1, new: devIDv2) == false)
+
+        let selfSignedV1 = CastorUpdater.CodeSignSummary(
+            isAdHoc: false,
+            cdHash: "cccc3333",
+            designatedRequirement: "identifier \"dev.castor.app\" and certificate leaf = H\"deadbeef\""
+        )
+        let selfSignedV2 = CastorUpdater.CodeSignSummary(
+            isAdHoc: false,
+            cdHash: "dddd4444",
+            designatedRequirement: "identifier \"dev.castor.app\" and certificate leaf = H\"deadbeef\""
+        )
+        #expect(CastorUpdater.shouldResetAccessibilityTCC(old: selfSignedV1, new: selfSignedV2) == false)
+
+        let adHocV1 = CastorUpdater.CodeSignSummary(
+            isAdHoc: true,
+            cdHash: "1111",
+            designatedRequirement: "cdhash H\"1111\""
+        )
+        let adHocV2 = CastorUpdater.CodeSignSummary(
+            isAdHoc: true,
+            cdHash: "2222",
+            designatedRequirement: "cdhash H\"2222\""
+        )
+        #expect(CastorUpdater.shouldResetAccessibilityTCC(old: adHocV1, new: adHocV2) == true)
+        #expect(CastorUpdater.shouldResetAccessibilityTCC(old: adHocV1, new: devIDv1) == true)
+
+        let noDRAdHocOld = CastorUpdater.CodeSignSummary(isAdHoc: true, cdHash: "1111", designatedRequirement: nil)
+        let noDRAdHocNew = CastorUpdater.CodeSignSummary(isAdHoc: true, cdHash: "2222", designatedRequirement: nil)
+        let noDRCertNew = CastorUpdater.CodeSignSummary(isAdHoc: false, cdHash: "2222", designatedRequirement: nil)
+        #expect(CastorUpdater.shouldResetAccessibilityTCC(old: noDRAdHocOld, new: noDRAdHocNew) == true)
+        #expect(CastorUpdater.shouldResetAccessibilityTCC(old: noDRCertNew, new: noDRCertNew) == false)
+        #expect(CastorUpdater.shouldResetAccessibilityTCC(old: noDRAdHocOld, new: noDRCertNew) == false)
+    }
 }

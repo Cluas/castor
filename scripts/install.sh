@@ -34,10 +34,13 @@ if [[ ! -d "$APP_SRC" ]]; then
   exit 1
 fi
 
+OLD_DR=""
 OLD_CDHASH=""
 if [[ -d "$APP_DEST" ]]; then
+  OLD_DR="$(codesign -dr - "$APP_DEST" 2>&1 | awk '/designated =>/{print; exit}' || true)"
   OLD_CDHASH="$(codesign -dvvv "$APP_DEST" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}' || true)"
 fi
+NEW_DR="$(codesign -dr - "$APP_SRC" 2>&1 | awk '/designated =>/{print; exit}' || true)"
 NEW_CDHASH="$(codesign -dvvv "$APP_SRC" 2>&1 | awk -F= '/^CDHash=/{print $2; exit}' || true)"
 IS_ADHOC=false
 if codesign -dvv "$APP_SRC" 2>&1 | grep -q "Signature=adhoc"; then
@@ -55,8 +58,17 @@ mkdir -p "$BIN_DIR"
 ln -sfn "$APP_DEST/Contents/MacOS/castor" "$BIN_DIR/castor"
 echo "Linked CLI at $BIN_DIR/castor -> $APP_DEST/Contents/MacOS/castor"
 
-if [[ "$IS_ADHOC" == true && "$OLD_CDHASH" != "$NEW_CDHASH" ]]; then
-  echo "Detected updated ad-hoc signature (CDHash changed); resetting stale Accessibility TCC entry for dev.castor.app..."
+SHOULD_RESET_TCC=false
+if [[ -n "$OLD_DR" && -n "$NEW_DR" ]]; then
+  if [[ "$OLD_DR" != "$NEW_DR" ]]; then
+    SHOULD_RESET_TCC=true
+  fi
+elif [[ "$IS_ADHOC" == true && "$OLD_CDHASH" != "$NEW_CDHASH" ]]; then
+  SHOULD_RESET_TCC=true
+fi
+
+if [[ "$SHOULD_RESET_TCC" == true ]]; then
+  echo "Detected updated code-signing identity (Designated Requirement changed); resetting stale Accessibility TCC entry for dev.castor.app..."
   if TCC_OUTPUT="$(/usr/bin/tccutil reset Accessibility dev.castor.app 2>&1)"; then
     echo "Reset stale Accessibility TCC entry for dev.castor.app.${TCC_OUTPUT:+ ($TCC_OUTPUT)}"
   else

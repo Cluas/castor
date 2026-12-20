@@ -727,7 +727,7 @@ public final class CastorUpdater: ObservableObject {
         onProgress(0.97, .installing)
         let oldSig = codeSignSummary(for: appURL)
         let newSig = codeSignSummary(for: stagedApp)
-        if newSig.isAdHoc && oldSig.cdHash != newSig.cdHash {
+        if shouldResetAccessibilityTCC(old: oldSig, new: newSig) {
             _ = try? runTool("/usr/bin/tccutil", args: ["reset", "Accessibility", Bundle.main.bundleIdentifier ?? "dev.castor.app"])
         }
 
@@ -772,16 +772,35 @@ public final class CastorUpdater: ObservableObject {
         return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 
-    private nonisolated static func codeSignSummary(for appURL: URL) -> (isAdHoc: Bool, cdHash: String?) {
+    public struct CodeSignSummary: Sendable, Equatable {
+        public let isAdHoc: Bool
+        public let cdHash: String?
+        public let designatedRequirement: String?
+
+        public init(isAdHoc: Bool, cdHash: String?, designatedRequirement: String?) {
+            self.isAdHoc = isAdHoc
+            self.cdHash = cdHash
+            self.designatedRequirement = designatedRequirement
+        }
+    }
+
+    public nonisolated static func shouldResetAccessibilityTCC(old: CodeSignSummary, new: CodeSignSummary) -> Bool {
+        if let oldDR = old.designatedRequirement, let newDR = new.designatedRequirement {
+            return oldDR != newDR
+        }
+        return new.isAdHoc && old.cdHash != new.cdHash
+    }
+
+    private nonisolated static func codeSignSummary(for appURL: URL) -> CodeSignSummary {
         var staticCode: SecStaticCode?
         guard SecStaticCodeCreateWithPath(appURL as CFURL, [], &staticCode) == errSecSuccess,
               let code = staticCode else {
-            return (true, nil)
+            return CodeSignSummary(isAdHoc: true, cdHash: nil, designatedRequirement: nil)
         }
         var info: CFDictionary?
         guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
               let dict = info as? [String: Any] else {
-            return (true, nil)
+            return CodeSignSummary(isAdHoc: true, cdHash: nil, designatedRequirement: nil)
         }
         let flags: UInt32
         if let raw = dict[kSecCodeInfoFlags as String] as? UInt32 {
@@ -791,8 +810,22 @@ public final class CastorUpdater: ObservableObject {
         } else {
             flags = 0
         }
-        let isAdHoc = (flags & 0x0002) != 0 || (dict[kSecCodeInfoTeamIdentifier as String] == nil)
+        let isAdHoc = (flags & 0x0002) != 0
         let cdHash = (dict[kSecCodeInfoUnique as String] as? Data)?.map { String(format: "%02x", $0) }.joined()
-        return (isAdHoc, cdHash)
+
+        var req: SecRequirement?
+        var reqCFStr: CFString?
+        let drString: String?
+        if SecCodeCopyDesignatedRequirement(code, [], &req) == errSecSuccess,
+           let req,
+           SecRequirementCopyString(req, [], &reqCFStr) == errSecSuccess,
+           let rawReq = reqCFStr as String? {
+            let trimmed = rawReq.trimmingCharacters(in: .whitespacesAndNewlines)
+            drString = trimmed.isEmpty ? nil : trimmed
+        } else {
+            drString = nil
+        }
+
+        return CodeSignSummary(isAdHoc: isAdHoc, cdHash: cdHash, designatedRequirement: drString)
     }
 }
