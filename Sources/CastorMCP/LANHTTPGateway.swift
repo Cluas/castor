@@ -21,6 +21,7 @@ public final class LANHTTPGateway: @unchecked Sendable {
         var token: String
         var policy: MCPWorkspacePolicy
         var listener: NWListener?
+        var listenerId: UUID?
         var running: Bool = false
         var listeningPort: UInt16?
         var bindMode: LANBindMode = .allInterfaces
@@ -28,6 +29,8 @@ public final class LANHTTPGateway: @unchecked Sendable {
         var activeConnections: [UUID: NWConnection] = [:]
         var connectionTasks: [UUID: Task<Void, Never>] = [:]
         var sessions: [String: SessionEntry] = [:]
+        var cancelledListenerIds: Set<UUID> = []
+        var stopWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     }
 
     private final class SessionEntry: @unchecked Sendable {
@@ -75,7 +78,7 @@ public final class LANHTTPGateway: @unchecked Sendable {
     }
 
     deinit {
-        stopSync()
+        _ = stopSync(cancelListener: true)
     }
 
     public var isRunning: Bool {
@@ -133,9 +136,11 @@ public final class LANHTTPGateway: @unchecked Sendable {
 
         let readyLock = OSAllocatedUnfairLock<CheckedContinuation<UInt16, Error>?>(initialState: nil)
         let settledLock = OSAllocatedUnfairLock(initialState: false)
+        let listenerId = UUID()
 
         stateLock.withLock { state in
             state.listener = listener
+            state.listenerId = listenerId
             state.bindMode = bindMode
             state.advertiseBonjour = advertiseBonjour
         }
@@ -169,7 +174,7 @@ public final class LANHTTPGateway: @unchecked Sendable {
 
                 case .failed(let error):
                     self.stateLock.withLock { state in
-                        if state.listener === listener {
+                        if state.listenerId == listenerId {
                             state.running = false
                             state.listeningPort = nil
                         }
@@ -190,11 +195,16 @@ public final class LANHTTPGateway: @unchecked Sendable {
                     ))
 
                 case .cancelled:
-                    self.stateLock.withLock { state in
-                        if state.listener === listener {
+                    let waiters = self.stateLock.withLock { state -> [CheckedContinuation<Void, Never>] in
+                        if state.listenerId == listenerId {
                             state.running = false
                             state.listeningPort = nil
                         }
+                        state.cancelledListenerIds.insert(listenerId)
+                        return state.stopWaiters.removeValue(forKey: listenerId) ?? []
+                    }
+                    for waiter in waiters {
+                        waiter.resume()
                     }
                     let cont = settledLock.withLock { done -> CheckedContinuation<UInt16, Error>? in
                         guard !done else { return nil }
@@ -220,13 +230,43 @@ public final class LANHTTPGateway: @unchecked Sendable {
     }
 
     public func stop() async {
-        stopSync()
+        guard let (listener, listenerId) = stopSync(cancelListener: false) else {
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let alreadyCancelled = stateLock.withLock { state -> Bool in
+                if state.cancelledListenerIds.remove(listenerId) != nil {
+                    return true
+                }
+                state.stopWaiters[listenerId, default: []].append(continuation)
+                return false
+            }
+            if alreadyCancelled {
+                continuation.resume()
+                return
+            }
+            listener.cancel()
+            listenerQueue.asyncAfter(deadline: .now() + .seconds(2)) { [weak self] in
+                guard let self else { return }
+                let waiters = self.stateLock.withLock { state -> [CheckedContinuation<Void, Never>] in
+                    state.cancelledListenerIds.insert(listenerId)
+                    return state.stopWaiters.removeValue(forKey: listenerId) ?? []
+                }
+                for waiter in waiters {
+                    waiter.resume()
+                }
+            }
+        }
+        _ = stateLock.withLock { $0.cancelledListenerIds.remove(listenerId) }
     }
 
-    private func stopSync() {
-        let snapshot = stateLock.withLock { state -> (NWListener?, [NWConnection], [Task<Void, Never>], [SessionEntry]) in
+    @discardableResult
+    private func stopSync(cancelListener: Bool) -> (NWListener, UUID)? {
+        let snapshot = stateLock.withLock { state -> (NWListener?, UUID?, [NWConnection], [Task<Void, Never>], [SessionEntry]) in
             let l = state.listener
+            let lid = state.listenerId
             state.listener = nil
+            state.listenerId = nil
             state.running = false
             state.listeningPort = nil
             let conns = Array(state.activeConnections.values)
@@ -235,23 +275,29 @@ public final class LANHTTPGateway: @unchecked Sendable {
             state.connectionTasks.removeAll()
             let sess = Array(state.sessions.values)
             state.sessions.removeAll()
-            return (l, conns, tasks, sess)
+            return (l, lid, conns, tasks, sess)
         }
 
-        snapshot.0?.cancel()
-        for task in snapshot.2 {
+        for task in snapshot.3 {
             task.cancel()
         }
-        for session in snapshot.3 {
+        for session in snapshot.4 {
             session.server.cancelAllWatchers()
             for sse in session.sseConnections.values {
                 sse.cancel()
             }
             session.sseConnections.removeAll()
         }
-        for conn in snapshot.1 {
+        for conn in snapshot.2 {
             conn.cancel()
         }
+        if cancelListener {
+            snapshot.0?.cancel()
+        }
+        if let l = snapshot.0, let lid = snapshot.1 {
+            return (l, lid)
+        }
+        return nil
     }
 
     // MARK: - Connection & HTTP/1.1 Framing
