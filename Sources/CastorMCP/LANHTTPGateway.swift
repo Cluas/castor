@@ -102,13 +102,20 @@ public final class LANHTTPGateway: @unchecked Sendable {
 
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        if bindMode == .loopbackOnly {
-            let nwPort: NWEndpoint.Port = port == 0 ? .any : (NWEndpoint.Port(rawValue: port) ?? .any)
-            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
-        }
 
         let listener: NWListener
-        if port == 0 {
+        if bindMode == .loopbackOnly {
+            let nwPort: NWEndpoint.Port
+            if port == 0 {
+                nwPort = .any
+            } else if let explicitPort = NWEndpoint.Port(rawValue: port) {
+                nwPort = explicitPort
+            } else {
+                throw CastorError(code: .invalidArgs, message: "Invalid LAN port: \(port)")
+            }
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: nwPort)
+            listener = try NWListener(using: params)
+        } else if port == 0 {
             listener = try NWListener(using: params)
         } else if let nwPort = NWEndpoint.Port(rawValue: port) {
             listener = try NWListener(using: params, on: nwPort)

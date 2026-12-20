@@ -1170,6 +1170,29 @@ struct LANHTTPGatewayTests {
             params: LANUpdateParams(enabled: false)
         )
         #expect(disabledStatus.running == false)
+
+        // 15. Re-enable on an explicit non-zero loopback port (regression check against NWListener EINVAL)
+        let explicitStatus: LANStatusResult = try await cdpClient.callTyped(
+            method: "lan.update",
+            params: LANUpdateParams(
+                enabled: true,
+                port: port,
+                bindMode: .loopbackOnly,
+                advertiseBonjour: false
+            )
+        )
+        #expect(explicitStatus.running == true)
+        #expect(explicitStatus.listeningPort == port)
+        #expect(explicitStatus.lastError == nil)
+
+        let (_, explicitHealthResp) = try await URLSession.shared.data(from: healthURL)
+        #expect((explicitHealthResp as? HTTPURLResponse)?.statusCode == 200)
+
+        let finalDisable: LANStatusResult = try await cdpClient.callTyped(
+            method: "lan.update",
+            params: LANUpdateParams(enabled: false)
+        )
+        #expect(finalDisable.running == false)
     }
 
     private func postMCP(

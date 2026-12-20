@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-VERSION="${CASTOR_VERSION:-0.1.5}"
+VERSION="${CASTOR_VERSION:-0.1.6}"
 OUT_APP="${1:-$ROOT_DIR/dist/Castor.app}"
 if [[ -n "${CASTOR_SIGN_IDENTITY:-}" ]]; then
   SIGN_IDENTITY="$CASTOR_SIGN_IDENTITY"
