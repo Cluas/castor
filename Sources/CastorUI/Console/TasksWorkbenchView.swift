@@ -27,158 +27,185 @@ public struct TasksWorkbenchView: View {
 
     private var taskListPane: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(L("Tasks", zh: "任务"))
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(ConsolePalette.textPrimary)
-
-                    Spacer()
-
-                    Button {
-                        if !store.isSnapshot {
-                            Task { @MainActor in
-                                await store.refreshAll(quiet: false)
-                            }
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(ConsolePalette.textSecondary)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.white.opacity(0.07)))
-                            .contentShape(Circle())
-                    }
-                    .contentShape(Circle())
-                    .buttonStyle(.plain)
-                    .help(L("Refresh task list", zh: "刷新任务列表"))
-                }
-
-                // Filter segmented strip
-                let activeCount = store.tasks.filter { !$0.phase.isTerminal }.count
-                let issuesCount = store.tasks.filter { $0.phase.isIssue }.count
-                HStack(spacing: 4) {
-                    ForEach(ConsoleStore.TaskFilter.allCases, id: \.self) { filter in
-                        let selected = store.taskFilter == filter
-                        let badgeCount: Int = {
-                            switch filter {
-                            case .active: return activeCount
-                            case .issues: return issuesCount
-                            case .all, .done: return 0
-                            }
-                        }()
-                        Button {
-                            store.taskFilter = filter
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(filter.label)
-                                if badgeCount > 0 {
-                                    Text("\(badgeCount)")
-                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                        .foregroundStyle(filter == .issues ? ConsolePalette.coral : ConsolePalette.cyanGlow)
-                                        .padding(.horizontal, 4)
-                                        .padding(.vertical, 1)
-                                        .background(
-                                            Capsule().fill((filter == .issues ? ConsolePalette.coral : ConsolePalette.cyanGlow).opacity(0.16))
-                                        )
-                                }
-                            }
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? .white : ConsolePalette.textSecondary)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(selected ? ConsolePalette.cyanGlow.opacity(0.20) : Color.white.opacity(0.001))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.45) : Color.white.opacity(0.001), lineWidth: 0.75)
-                                    )
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(3)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.black.opacity(0.25))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
-                )
-
-                // Search bar
-                HStack(spacing: 7) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
-                        .foregroundStyle(ConsolePalette.textMuted)
-                    TextField(L("Search tasks or folders", zh: "搜索任务或项目目录"), text: $store.searchQuery)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(ConsolePalette.textPrimary)
-                    if !store.searchQuery.isEmpty {
-                        Button {
-                            store.searchQuery = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 11))
-                                .foregroundStyle(ConsolePalette.textMuted)
-                                .frame(width: 18, height: 18)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.black.opacity(0.25))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
-                )
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 18)
-            .padding(.bottom, 12)
+            taskListHeader
 
             Rectangle()
                 .fill(ConsolePalette.subtleDivider)
                 .frame(height: 1)
 
             if store.filteredTasks.isEmpty {
-                VStack(spacing: 10) {
-                    Spacer()
-                    Image(systemName: "tray")
-                        .font(.system(size: 26))
-                        .foregroundStyle(ConsolePalette.textMuted)
-                    Text(store.tasks.isEmpty ? L("No tasks yet", zh: "暂无任务") : L("No matching tasks", zh: "无匹配任务"))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(ConsolePalette.textSecondary)
-                    Text(L(
-                        "Click + New Task to run Gemini in the background for any connected folder.",
-                        zh: "点击「新建任务」，即可在任意已授权目录中让 Gemini 后台执行。"
-                    ))
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ConsolePalette.textMuted)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    ConsoleActionButton(L("New Task", zh: "新建任务"), icon: "plus", style: .primary, compact: true) {
-                        store.openNewTaskComposer()
-                    }
-                    Spacer()
-                }
+                taskListEmptyState
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 7) {
-                        ForEach(store.filteredTasks, id: \.taskId) { task in
-                            taskRow(task)
-                        }
+                taskListScrollView
+            }
+        }
+    }
+
+    private var taskListHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            taskListTitleBar
+            taskFilterBar
+            taskSearchBar
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
+    }
+
+    private var taskListTitleBar: some View {
+        HStack {
+            Text(L("Tasks", zh: "任务"))
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(ConsolePalette.textPrimary)
+
+            Spacer()
+
+            Button {
+                if !store.isSnapshot {
+                    Task { @MainActor in
+                        await store.refreshAll(quiet: false)
                     }
-                    .padding(10)
+                }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(Color.white.opacity(0.07)))
+                    .contentShape(Circle())
+            }
+            .contentShape(Circle())
+            .buttonStyle(.plain)
+            .help(L("Refresh task list", zh: "刷新任务列表"))
+        }
+    }
+
+    private var taskFilterBar: some View {
+        let activeCount = store.tasks.filter { !$0.phase.isTerminal }.count
+        let issuesCount = store.tasks.filter { $0.phase.isIssue }.count
+        return HStack(spacing: 4) {
+            ForEach(ConsoleStore.TaskFilter.allCases, id: \.self) { filter in
+                let badgeCount: Int = {
+                    switch filter {
+                    case .active: return activeCount
+                    case .issues: return issuesCount
+                    case .all, .done: return 0
+                    }
+                }()
+                taskFilterButton(filter, badgeCount: badgeCount)
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.black.opacity(0.25))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+        )
+    }
+
+    private func taskFilterButton(_ filter: ConsoleStore.TaskFilter, badgeCount: Int) -> some View {
+        let selected = store.taskFilter == filter
+        let badgeColor: Color = filter == .issues ? ConsolePalette.coral : ConsolePalette.cyanGlow
+        let labelColor: Color = selected ? .white : ConsolePalette.textSecondary
+        let fillColor: Color = selected ? ConsolePalette.cyanGlow.opacity(0.20) : Color.white.opacity(0.001)
+        let borderColor: Color = selected ? ConsolePalette.cyanGlow.opacity(0.45) : Color.white.opacity(0.001)
+
+        return Button {
+            store.taskFilter = filter
+        } label: {
+            HStack(spacing: 4) {
+                Text(filter.label)
+                if badgeCount > 0 {
+                    Text("\(badgeCount)")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(badgeColor)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(badgeColor.opacity(0.16)))
                 }
             }
+            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+            .foregroundStyle(labelColor)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(fillColor)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(borderColor, lineWidth: 0.75)
+                    )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .buttonStyle(.plain)
+    }
+
+    private var taskSearchBar: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(ConsolePalette.textMuted)
+            TextField(L("Search tasks or folders", zh: "搜索任务或项目目录"), text: $store.searchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(ConsolePalette.textPrimary)
+            if !store.searchQuery.isEmpty {
+                Button {
+                    store.searchQuery = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ConsolePalette.textMuted)
+                        .frame(width: 18, height: 18)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.black.opacity(0.25))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+        )
+    }
+
+    private var taskListEmptyState: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            Image(systemName: "tray")
+                .font(.system(size: 26))
+                .foregroundStyle(ConsolePalette.textMuted)
+            Text(store.tasks.isEmpty ? L("No tasks yet", zh: "暂无任务") : L("No matching tasks", zh: "无匹配任务"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ConsolePalette.textSecondary)
+            Text(L(
+                "Click + New Task to run Gemini in the background for any connected folder.",
+                zh: "点击「新建任务」，即可在任意已授权目录中让 Gemini 后台执行。"
+            ))
+                .font(.system(size: 11.5))
+                .foregroundStyle(ConsolePalette.textMuted)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            ConsoleActionButton(L("New Task", zh: "新建任务"), icon: "plus", style: .primary, compact: true) {
+                store.openNewTaskComposer()
+            }
+            Spacer()
+        }
+    }
+
+    private var taskListScrollView: some View {
+        ScrollView {
+            LazyVStack(spacing: 7) {
+                ForEach(store.filteredTasks, id: \.taskId) { task in
+                    taskRow(task)
+                }
+            }
+            .padding(10)
         }
     }
 
