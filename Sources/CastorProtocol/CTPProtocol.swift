@@ -187,11 +187,14 @@ public struct CTPEventEntry: Codable, Sendable, Equatable {
             self.ts = Date()
         }
 
-        self.type = (try? container.decodeIfPresent(CTPEventType.self, forKey: .type)) ?? .progress
+        let decodedType: CTPEventType? = try? container.decodeIfPresent(CTPEventType.self, forKey: .type)
+        self.type = decodedType ?? .progress
 
-        let rawStep = (try? container.decodeIfPresent(String.self, forKey: .step))
-            ?? (try? extra.decodeIfPresent(String.self, forKey: .stage))
-        let trimmedStep = rawStep?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var rawStep: String? = try? container.decodeIfPresent(String.self, forKey: .step)
+        if rawStep == nil {
+            rawStep = try? extra.decodeIfPresent(String.self, forKey: .stage)
+        }
+        let trimmedStep = rawStep?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
         self.step = trimmedStep?.isEmpty == true ? nil : trimmedStep
 
         if let intPct = try? container.decodeIfPresent(Int.self, forKey: .pct) {
@@ -206,11 +209,17 @@ public struct CTPEventEntry: Codable, Sendable, Equatable {
             self.pct = nil
         }
 
-        let rawMsg = (try? container.decodeIfPresent(String.self, forKey: .message))
-            ?? (try? extra.decodeIfPresent(String.self, forKey: .summary))
-            ?? (try? extra.decodeIfPresent(String.self, forKey: .text))
-            ?? (try? extra.decodeIfPresent(String.self, forKey: .detail))
-        let cleanedMsg = rawMsg?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var rawMsg: String? = try? container.decodeIfPresent(String.self, forKey: .message)
+        if rawMsg == nil {
+            rawMsg = try? extra.decodeIfPresent(String.self, forKey: .summary)
+        }
+        if rawMsg == nil {
+            rawMsg = try? extra.decodeIfPresent(String.self, forKey: .text)
+        }
+        if rawMsg == nil {
+            rawMsg = try? extra.decodeIfPresent(String.self, forKey: .detail)
+        }
+        let cleanedMsg = rawMsg?.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines)
         if let cleanedMsg, !cleanedMsg.isEmpty {
             self.message = cleanedMsg
         } else if let stepVal = self.step {

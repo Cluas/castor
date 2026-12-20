@@ -266,9 +266,9 @@ public enum TaskWaiter {
             throw CastorError(code: .internalError, message: "Invalid response from remote Castor host")
         }
         guard (200...299).contains(http.statusCode) else {
-            let errText = (try? CDPCodec.decoder.decode(JSONValue.self, from: data))?["error"]?.stringValue
-                ?? String(data: data, encoding: .utf8)
-                ?? "HTTP \(http.statusCode)"
+            let decodedError: String? = (try? CDPCodec.decoder.decode(JSONValue.self, from: data))?["error"]?.stringValue
+            let fallbackError: String? = String(data: data, encoding: .utf8)
+            let errText = decodedError ?? fallbackError ?? "HTTP \(http.statusCode)"
             let code: CastorErrorCode = http.statusCode == 404 ? .notFound : (http.statusCode == 400 ? .invalidArgs : .internalError)
             throw CastorError(code: code, message: "Remote wait failed (\(http.statusCode)): \(errText)")
         }
