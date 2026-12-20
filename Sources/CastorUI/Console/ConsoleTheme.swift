@@ -21,8 +21,8 @@ internal enum ConsolePalette {
     static let coral = Color(red: 1.00, green: 0.43, blue: 0.45)
 
     static let textPrimary = Color.white.opacity(0.95)
-    static let textSecondary = Color.white.opacity(0.68)
-    static let textMuted = Color.white.opacity(0.45)
+    static let textSecondary = Color.white.opacity(0.74)
+    static let textMuted = Color.white.opacity(0.58)
 }
 
 internal enum ConsolePathFormatter {
@@ -146,7 +146,7 @@ internal extension SlotStatus {
     var displayLabel: String {
         switch self {
         case .idle: return L("Ready", zh: "就绪")
-        case .busy: return L("Active", zh: "运行中")
+        case .busy: return L("Running", zh: "执行中")
         case .needsAttention: return L("Needs Attention", zh: "待确认")
         case .mountMismatch: return L("Folder Changed", zh: "目录已变更")
         case .retired: return L("Archived", zh: "已归档")
@@ -365,18 +365,72 @@ internal enum ConsoleDisplayFormatter {
             .replacingOccurrences(of: "\r", with: "\n")
             .components(separatedBy: "\n")
         let firstNonEmpty = lines.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? raw
-        var working = firstNonEmpty.trimmingCharacters(in: .whitespacesAndNewlines)
-        while working.hasPrefix("#") {
-            working.removeFirst()
+        let cleaned = stripMarkdownLine(firstNonEmpty)
+        return cleaned.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
+    }
+
+    static func cleanPreview(summary: String?, briefText: String, titleText: String) -> String {
+        if let rawSummary = summary?.trimmingCharacters(in: .whitespacesAndNewlines), !rawSummary.isEmpty {
+            return stripProtocolTokens(rawSummary)
         }
-        working = working.trimmingCharacters(in: .whitespaces)
-        if working.hasPrefix("**") && working.hasSuffix("**") && working.count > 4 {
-            working = String(working.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+        let lines = briefText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+        let cleanedTitle = titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+        var bodyParts: [String] = []
+        var skippedLeadingTitle = false
+        for line in lines {
+            let candidate = stripMarkdownLine(line)
+            if candidate.isEmpty { continue }
+            if !skippedLeadingTitle && candidate == cleanedTitle {
+                skippedLeadingTitle = true
+                continue
+            }
+            skippedLeadingTitle = true
+            bodyParts.append(candidate)
+            if bodyParts.count >= 3 { break }
         }
-        if working.hasPrefix("CTP/1 ") {
-            working = String(working.dropFirst("CTP/1 ".count)).trimmingCharacters(in: .whitespaces)
+        return bodyParts.joined(separator: " ")
+    }
+
+    private static func stripProtocolTokens(_ raw: String) -> String {
+        var s = raw
+            .replacingOccurrences(of: "CTP/1 ", with: "")
+            .replacingOccurrences(of: "CDP/1 ", with: "")
+            .replacingOccurrences(of: "CTP/1", with: "")
+            .replacingOccurrences(of: "CDP/1", with: "")
+        while s.contains("  ") {
+            s = s.replacingOccurrences(of: "  ", with: " ")
         }
-        return working.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : working
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func stripMarkdownLine(_ rawLine: String) -> String {
+        var s = stripProtocolTokens(rawLine)
+        while s.hasPrefix("#") || s.hasPrefix(">") {
+            s.removeFirst()
+            s = s.trimmingCharacters(in: .whitespaces)
+        }
+        for prefix in ["- ", "* ", "+ ", "• "] {
+            if s.hasPrefix(prefix) {
+                s = String(s.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
+        // Strip ordered list marker like "1. " or "2) "
+        if let dotRange = s.range(of: #"^\d+[.)]\s+"#, options: .regularExpression) {
+            s.removeSubrange(dotRange)
+        }
+        // Replace Markdown links [label](url) -> label
+        s = s.replacingOccurrences(of: #"\[([^\]]+)\]\(([^)]+)\)"#, with: "$1", options: .regularExpression)
+        s = s.replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        while s.contains("  ") {
+            s = s.replacingOccurrences(of: "  ", with: " ")
+        }
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func cleanMarkdownResult(_ raw: String) -> String {
@@ -521,7 +575,9 @@ internal enum ConsoleDisplayFormatter {
 
         func sanitize(_ text: String) -> String {
             var s = text.replacingOccurrences(of: "CTP/1 ", with: "")
+                .replacingOccurrences(of: "CDP/1 ", with: "")
                 .replacingOccurrences(of: "CTP/1", with: "")
+                .replacingOccurrences(of: "CDP/1", with: "")
                 .replacingOccurrences(of: "sidebar.conversation.", with: "")
             while s.contains("  ") {
                 s = s.replacingOccurrences(of: "  ", with: " ")
@@ -579,8 +635,11 @@ internal enum ConsoleDisplayFormatter {
             return FriendlyTimelineEvent(ts: event.ts, badge: L("Action Needed", zh: "待确认"), tint: ConsolePalette.amber, message: msg, isInternal: false)
 
         case "phase.done", "done":
-            let msg = rawMessage.lowercased().contains("receipt validated") ? L("Task completed", zh: "任务已完成") : sanitize(rawMessage)
-            return FriendlyTimelineEvent(ts: event.ts, badge: L("Completed", zh: "已完成"), tint: ConsolePalette.emerald, message: msg.isEmpty ? L("Task completed", zh: "任务已完成") : msg, isInternal: false)
+            let lower = rawMessage.lowercased()
+            let msg = (lower.contains("receipt validated") || lower == "task completed" || lower.isEmpty)
+                ? L("Task completed", zh: "任务已完成")
+                : sanitize(rawMessage)
+            return FriendlyTimelineEvent(ts: event.ts, badge: L("Completed", zh: "已完成"), tint: ConsolePalette.emerald, message: msg, isInternal: false)
 
         case "phase.failed", "failed":
             let invalidMarker = "became idle with invalid done.json after nudge:"

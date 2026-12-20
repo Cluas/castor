@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import SwiftUI
 
 internal enum MarkdownBlock: Sendable, Equatable {
@@ -13,7 +14,33 @@ internal enum MarkdownBlock: Sendable, Equatable {
 }
 
 internal enum MarkdownBlockParser {
+    private struct CacheState: Sendable {
+        var entries: [String: [MarkdownBlock]] = [:]
+        var order: [String] = []
+    }
+
+    private static let cacheLock = OSAllocatedUnfairLock<CacheState>(initialState: CacheState())
+    private static let maxCacheEntries = 48
+
     static func parse(_ markdown: String) -> [MarkdownBlock] {
+        if let cached = cacheLock.withLock({ $0.entries[markdown] }) {
+            return cached
+        }
+        let parsed = parseUncached(markdown)
+        cacheLock.withLock { state in
+            if state.entries[markdown] == nil {
+                state.order.append(markdown)
+                if state.order.count > maxCacheEntries {
+                    let evicted = state.order.removeFirst()
+                    state.entries.removeValue(forKey: evicted)
+                }
+            }
+            state.entries[markdown] = parsed
+        }
+        return parsed
+    }
+
+    private static func parseUncached(_ markdown: String) -> [MarkdownBlock] {
         let normalized = markdown
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
@@ -180,10 +207,37 @@ internal enum MarkdownBlockParser {
     private static func splitTableRow(_ line: String) -> [String] {
         var working = line.trimmingCharacters(in: .whitespaces)
         if working.hasPrefix("|") { working.removeFirst() }
-        if working.hasSuffix("|") { working.removeLast() }
-        return working.components(separatedBy: "|").map {
-            $0.trimmingCharacters(in: .whitespaces)
+        if working.hasSuffix("|"), !working.hasSuffix("\\|") { working.removeLast() }
+
+        var cells: [String] = []
+        var current = ""
+        var inBackticks = false
+        var escaped = false
+
+        for ch in working {
+            if escaped {
+                current.append(ch)
+                escaped = false
+                continue
+            }
+            if ch == "\\" {
+                escaped = true
+                continue
+            }
+            if ch == "`" {
+                inBackticks.toggle()
+                current.append(ch)
+                continue
+            }
+            if ch == "|" && !inBackticks {
+                cells.append(current.trimmingCharacters(in: .whitespaces))
+                current.removeAll(keepingCapacity: true)
+            } else {
+                current.append(ch)
+            }
         }
+        cells.append(current.trimmingCharacters(in: .whitespaces))
+        return cells
     }
 
     private static func parseListItem(_ line: String) -> (indent: Int, marker: String, ordered: Bool, text: String)? {
@@ -246,6 +300,15 @@ internal enum ConsoleInlineMarkdown {
                 attributed[range].foregroundColor = ConsolePalette.cyanGlow
                 attributed[range].backgroundColor = Color.white.opacity(0.08)
             } else if run.link != nil {
+                var weight = baseWeight
+                if intent.contains(.stronglyEmphasized) {
+                    weight = .semibold
+                }
+                if intent.contains(.emphasized) {
+                    attributed[range].font = .system(size: baseSize, weight: weight).italic()
+                } else {
+                    attributed[range].font = .system(size: baseSize, weight: weight)
+                }
                 attributed[range].foregroundColor = ConsolePalette.cyanGlow
                 attributed[range].underlineStyle = .single
             } else {
@@ -269,15 +332,18 @@ internal enum ConsoleInlineMarkdown {
 internal struct ConsoleMarkdownView: View {
     let markdown: String
     let compact: Bool
-    let onCopyCode: ((String) -> Void)?
+    let copiedCodeKey: String?
+    let onCopyCode: ((String, String) -> Void)?
 
     init(
         markdown: String,
         compact: Bool = false,
-        onCopyCode: ((String) -> Void)? = nil
+        copiedCodeKey: String? = nil,
+        onCopyCode: ((String, String) -> Void)? = nil
     ) {
         self.markdown = markdown
         self.compact = compact
+        self.copiedCodeKey = copiedCodeKey
         self.onCopyCode = onCopyCode
     }
 
@@ -292,14 +358,14 @@ internal struct ConsoleMarkdownView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 8 : 11) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
-                renderBlock(block, isFirst: idx == 0)
+                renderBlock(block, index: idx, isFirst: idx == 0)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
-    private func renderBlock(_ block: MarkdownBlock, isFirst: Bool) -> some View {
+    private func renderBlock(_ block: MarkdownBlock, index: Int, isFirst: Bool) -> some View {
         switch block {
         case .heading(let level, let text):
             let size: CGFloat = {
@@ -379,71 +445,31 @@ internal struct ConsoleMarkdownView: View {
             )
 
         case .codeBlock(let language, let code):
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    Text((language?.isEmpty == false ? language! : "code").uppercased())
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .tracking(0.7)
-                        .foregroundStyle(ConsolePalette.textMuted)
-
-                    Spacer()
-
-                    Button {
-                        if let onCopyCode {
-                            onCopyCode(code)
-                        } else {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(code, forType: .string)
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "doc.on.doc")
-                                .font(.system(size: 9))
-                            Text(L("Copy", zh: "复制"))
-                                .font(.system(size: 10, weight: .semibold))
-                        }
-                        .foregroundStyle(ConsolePalette.textSecondary)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.white.opacity(0.08)))
-                        .contentShape(Capsule())
+            let blockKey = "\(compact ? "brief" : "result")-code-\(index)"
+            MarkdownCodeBlockView(
+                language: language,
+                code: code,
+                isCopied: copiedCodeKey == blockKey,
+                onCopy: {
+                    if let onCopyCode {
+                        onCopyCode(code, blockKey)
+                    } else {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(code, forType: .string)
                     }
-                    .contentShape(Capsule())
-                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.04))
-
-                Rectangle()
-                    .fill(ConsolePalette.subtleDivider)
-                    .frame(height: 1)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(code)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineSpacing(3)
-                        .textSelection(.enabled)
-                        .padding(11)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.black.opacity(0.42))
-                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
             )
 
         case .table(let headers, let rows):
-            ScrollView(.horizontal, showsIndicators: false) {
+            ScrollView(.horizontal, showsIndicators: true) {
                 Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                     GridRow {
                         ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, header in
                             ConsoleInlineMarkdown.text(header, baseSize: 11.5, baseWeight: .bold, baseColor: ConsolePalette.cyanGlow)
                                 .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .frame(minWidth: 96, alignment: .leading)
+                                .frame(minWidth: 132, maxWidth: 320, alignment: .leading)
+                                .textSelection(.enabled)
                             if colIdx + 1 < headers.count {
                                 Rectangle()
                                     .fill(ConsolePalette.subtleDivider)
@@ -465,7 +491,8 @@ internal struct ConsoleMarkdownView: View {
                                 ConsoleInlineMarkdown.text(value, baseSize: 12, baseColor: ConsolePalette.textPrimary)
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
-                                    .frame(minWidth: 96, alignment: .leading)
+                                    .frame(minWidth: 132, maxWidth: 320, alignment: .leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
                                 if colIdx + 1 < headers.count {
                                     Rectangle()
@@ -484,6 +511,7 @@ internal struct ConsoleMarkdownView: View {
                         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
                 )
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .divider:
             Rectangle()
@@ -491,5 +519,65 @@ internal struct ConsoleMarkdownView: View {
                 .frame(height: 1)
                 .padding(.vertical, 2)
         }
+    }
+}
+
+private struct MarkdownCodeBlockView: View {
+    let language: String?
+    let code: String
+    let isCopied: Bool
+    let onCopy: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text((language?.isEmpty == false ? language! : "code").uppercased())
+                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .tracking(0.7)
+                    .foregroundStyle(ConsolePalette.textMuted)
+
+                Spacer()
+
+                Button {
+                    onCopy()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 9))
+                        Text(isCopied ? L("Copied", zh: "已复制") : L("Copy", zh: "复制"))
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .foregroundStyle(isCopied ? ConsolePalette.emerald : ConsolePalette.textSecondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(isCopied ? ConsolePalette.emerald.opacity(0.14) : Color.white.opacity(0.08)))
+                    .contentShape(Capsule())
+                }
+                .contentShape(Capsule())
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(Color.white.opacity(0.04))
+
+            Rectangle()
+                .fill(ConsolePalette.subtleDivider)
+                .frame(height: 1)
+
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(code)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .padding(11)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.black.opacity(0.42))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
+        )
     }
 }

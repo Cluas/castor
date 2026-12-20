@@ -2,7 +2,15 @@ import AppKit
 import SwiftUI
 
 public enum CastorIconLoader {
+    @MainActor private static var imageCache: [String: NSImage] = [:]
+
+    @MainActor
     public static func loadNSImage(preferredFileURL: URL? = nil) -> NSImage {
+        let cacheKey = preferredFileURL?.standardizedFileURL.path ?? "__default__"
+        if let cached = imageCache[cacheKey] {
+            return cached
+        }
+
         var candidates: [URL] = []
 
         if let resURL = Bundle.main.resourceURL {
@@ -38,14 +46,19 @@ public enum CastorIconLoader {
         for url in candidates where FileManager.default.fileExists(atPath: url.path) {
             if let img = NSImage(contentsOf: url) {
                 img.size = NSSize(width: 128, height: 128)
+                imageCache[cacheKey] = img
                 return img
             }
         }
 
         if let preferredFileURL, FileManager.default.fileExists(atPath: preferredFileURL.path) {
-            return NSWorkspace.shared.icon(forFile: preferredFileURL.path)
+            let icon = NSWorkspace.shared.icon(forFile: preferredFileURL.path)
+            imageCache[cacheKey] = icon
+            return icon
         }
-        return NSWorkspace.shared.icon(forFile: "/Applications/Gemini.app")
+        let fallback = NSWorkspace.shared.icon(forFile: "/Applications/Gemini.app")
+        imageCache[cacheKey] = fallback
+        return fallback
     }
 
     public static func makeMenuBarTemplateImage(pointSize: CGFloat = 18) -> NSImage {
@@ -161,7 +174,7 @@ public struct DraggableAppIconView: NSViewRepresentable {
 
     public func updateNSView(_ nsView: DraggableAppNSView, context: Context) {
         if nsView.appURL != appURL {
-            nsView.appURL = appURL
+            nsView.updateAppURL(appURL)
         }
         if nsView.iconSize != size {
             nsView.iconSize = size
@@ -196,6 +209,12 @@ public final class DraggableAppNSView: NSView, NSDraggingSource {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    public func updateAppURL(_ newURL: URL) {
+        appURL = newURL
+        iconImage = CastorIconLoader.loadNSImage(preferredFileURL: newURL)
+        needsDisplay = true
     }
 
     public override var mouseDownCanMoveWindow: Bool {

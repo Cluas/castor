@@ -27,6 +27,20 @@ public struct IntegrationsView: View {
             }
             .padding(24)
         }
+        .confirmationDialog(
+            L("Stop & remove background service?", zh: "确认停止并移除后台服务？"),
+            isPresented: $store.showUninstallConfirmation
+        ) {
+            Button(L("Stop & Remove", zh: "停止并移除"), role: .destructive) {
+                store.uninstallDaemon()
+            }
+            Button(L("Cancel", zh: "取消"), role: .cancel) {}
+        } message: {
+            Text(L(
+                "This unloads the LaunchAgent and disconnects CLI/AI editor tasks until restarted.",
+                zh: "这将卸载后台 LaunchAgent 服务，终端 CLI 与 AI 编辑器将暂无法派发任务，可随时点击「启动服务」恢复。"
+            ))
+        }
     }
 
     private var headerRow: some View {
@@ -148,6 +162,8 @@ public struct IntegrationsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                Spacer(minLength: 4)
+
                 HStack(spacing: 8) {
                     ConsoleActionButton(
                         store.isManagingDaemon ? L("Working...", zh: "处理中...") : (store.daemonConnected ? L("Restart", zh: "重启服务") : L("Start Service", zh: "启动服务")),
@@ -161,13 +177,13 @@ public struct IntegrationsView: View {
 
                     if store.daemonConnected {
                         ConsoleActionButton(L("Stop & Remove", zh: "停止并移除"), style: .danger, compact: true, disabled: store.isManagingDaemon) {
-                            store.uninstallDaemon()
+                            store.showUninstallConfirmation = true
                         }
                     }
                 }
             }
             .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(ConsolePalette.cardFill)
@@ -203,6 +219,8 @@ public struct IntegrationsView: View {
                     .foregroundStyle(ConsolePalette.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
 
+                Spacer(minLength: 4)
+
                 HStack(spacing: 8) {
                     ConsoleActionButton(L("Setup Guide", zh: "授权引导"), icon: "macwindow", style: tccOk ? .glass : .primary, compact: true) {
                         store.onOpenOnboardingRequested?()
@@ -220,13 +238,14 @@ public struct IntegrationsView: View {
                 }
             }
             .padding(14)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .fill(ConsolePalette.cardFill)
                     .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
             )
         }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var appVersionAndUpdatesCard: some View {
@@ -269,33 +288,34 @@ public struct IntegrationsView: View {
                 Text(statusInfo.text)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(statusInfo.tint)
-                    .lineLimit(1)
+                    .lineLimit(updater.state == .idle || updater.state == .checking ? 1 : 2)
                     .truncationMode(.tail)
 
                 Spacer()
 
-                Button {
-                    updater.setAutoCheckEnabled(!updater.autoCheckEnabled)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: updater.autoCheckEnabled ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 11))
-                            .foregroundStyle(updater.autoCheckEnabled ? ConsolePalette.emerald : ConsolePalette.textMuted)
-                        Text(L("Auto-check", zh: "自动检测"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(ConsolePalette.textSecondary)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.white.opacity(0.05))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                HStack(spacing: 7) {
+                    Text(L("Auto-check", zh: "自动检测"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ConsolePalette.textSecondary)
+                    Toggle(
+                        "",
+                        isOn: Binding(
+                            get: { updater.autoCheckEnabled },
+                            set: { updater.setAutoCheckEnabled($0) }
+                        )
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
+                    .tint(ConsolePalette.emerald)
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .buttonStyle(.plain)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(Color.white.opacity(0.04))
+                        .overlay(Capsule().strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                )
                 .help(L("Automatically check GitHub Releases on launch and every 6 hours", zh: "启动时及每 6 小时自动检测 GitHub Releases 新版本"))
 
                 updateActionButtons
@@ -421,11 +441,13 @@ public struct IntegrationsView: View {
                                 .font(.system(size: 11.5, design: .monospaced))
                                 .foregroundStyle(ConsolePalette.textPrimary)
                                 .lineLimit(1)
+                                .truncationMode(.middle)
                             Spacer()
                             Text(L("Connected", zh: "已关联"))
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundStyle(ConsolePalette.emerald)
                         }
+                        .help(folder)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 8)
                         .background(
@@ -441,8 +463,17 @@ public struct IntegrationsView: View {
 
     private var hostAgentsSection: some View {
         VStack(alignment: .leading, spacing: 11) {
+            Text(L("System & CLI", zh: "系统与命令行"))
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ConsolePalette.textPrimary)
+
+            HStack(spacing: 10) {
+                togglePill(title: L("Start at Login", zh: "登录时自动启动"), subtitle: L("Background service", zh: "后台守护服务"), monospacedSubtitle: false, isOn: $onboarding.installLaunchAgent)
+                togglePill(title: L("Command-Line Tool", zh: "命令行工具"), subtitle: "~/.local/bin/castor", monospacedSubtitle: true, isOn: $onboarding.installCliSymlink)
+            }
+
             HStack {
-                Text(L("AI Editors & CLI", zh: "AI 编辑器与命令行"))
+                Text(L("AI Editors", zh: "AI 编辑器"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ConsolePalette.textPrimary)
                 Spacer()
@@ -450,11 +481,7 @@ public struct IntegrationsView: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.85))
             }
-
-            HStack(spacing: 10) {
-                togglePill(title: L("Start at Login", zh: "登录时自动启动"), subtitle: L("Background service", zh: "后台守护服务"), isOn: $onboarding.installLaunchAgent)
-                togglePill(title: L("Command-Line Tool", zh: "命令行工具"), subtitle: "~/.local/bin/castor", isOn: $onboarding.installCliSymlink)
-            }
+            .padding(.top, 2)
 
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                 agentCard(.antigravity, title: "Antigravity CLI", configPath: "~/.gemini/config/mcp_config.json", icon: "sparkles", tint: ConsolePalette.cyanGlow)
@@ -494,7 +521,7 @@ public struct IntegrationsView: View {
         }
     }
 
-    private func togglePill(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+    private func togglePill(title: String, subtitle: String, monospacedSubtitle: Bool, isOn: Binding<Bool>) -> some View {
         Button {
             isOn.wrappedValue.toggle()
         } label: {
@@ -504,7 +531,7 @@ public struct IntegrationsView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(ConsolePalette.textPrimary)
                     Text(subtitle)
-                        .font(.system(size: 10.5, design: .monospaced))
+                        .font(monospacedSubtitle ? .system(size: 10.5, design: .monospaced) : .system(size: 10.5))
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
                 Spacer()
@@ -578,7 +605,8 @@ public struct IntegrationsView: View {
     }
 
     private var quickstartStrip: some View {
-        let cmd = "castor run --dir ~/code/my-app --brief \"Summarize README.md\""
+        let exampleDir = store.availableConnectedFolders.first.map(ConsolePathFormatter.tilde) ?? "~/code/my-app"
+        let cmd = "castor run --dir \(exampleDir) --brief \"Summarize README.md\""
         return HStack(spacing: 8) {
             Text("$")
                 .foregroundStyle(ConsolePalette.cyanGlow)

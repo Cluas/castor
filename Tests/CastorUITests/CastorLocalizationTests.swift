@@ -73,5 +73,42 @@ struct CastorLocalizationTests {
         CastorLocalization.setTransientLanguage(.en)
         #expect(ConsoleDisplayFormatter.friendlyEvent(missingEvent).message.contains("without writing task output files"))
         #expect(ConsoleDisplayFormatter.friendlyEvent(invalidEvent).message.contains("invalid completion receipt (Nonce mismatch)"))
+        #expect(SlotStatus.busy.displayLabel == "Running")
+
+        CastorLocalization.setTransientLanguage(.zhHans)
+        #expect(SlotStatus.busy.displayLabel == "执行中")
+    }
+
+    @Test("ConsoleDisplayFormatter cleans markdown titles and avoids duplicate previews")
+    func titleAndPreviewFormatting() {
+        let rawPrompt = "## **Fix [API client](https://example.com)** `GET /v1` — (tsk_123)\n- Check `retry` behavior\n- Verify tests"
+        let cleaned = ConsoleDisplayFormatter.cleanTitle(rawPrompt)
+        #expect(cleaned == "Fix API client GET /v1 — (tsk_123)")
+
+        let preview = ConsoleDisplayFormatter.cleanPreview(summary: nil, briefText: rawPrompt, titleText: cleaned)
+        #expect(!preview.contains("Fix API client"))
+        #expect(preview.contains("Check retry behavior"))
+        #expect(preview.contains("Verify tests"))
+
+        let singleLine = "Summarize README.md"
+        #expect(ConsoleDisplayFormatter.cleanPreview(summary: nil, briefText: singleLine, titleText: singleLine).isEmpty)
+    }
+
+    @Test("MarkdownBlockParser handles inline pipes in tables and repeated parse cache")
+    func markdownTablePipeAndCache() {
+        let md = """
+        | Column | Expression |
+        | :--- | :--- |
+        | Test | `a | b` |
+        """
+        let blocks1 = MarkdownBlockParser.parse(md)
+        let blocks2 = MarkdownBlockParser.parse(md)
+        #expect(blocks1 == blocks2)
+        guard case .table(let headers, let rows) = blocks1.first else {
+            Issue.record("Expected parsed table block")
+            return
+        }
+        #expect(headers == ["Column", "Expression"])
+        #expect(rows == [["Test", "`a | b`"]])
     }
 }

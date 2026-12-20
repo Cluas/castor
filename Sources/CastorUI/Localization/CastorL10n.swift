@@ -60,17 +60,42 @@ public enum CastorLocalization {
     private struct State: Sendable {
         var preference: AppLanguagePreference
         var transientOverride: AppLanguage?
+        var cachedSystemLanguage: AppLanguage
+        var observingLocale: Bool
     }
 
     private static let stateLock = OSAllocatedUnfairLock<State>(
         initialState: State(
             preference: UserDefaults.standard.string(forKey: defaultsKey)
                 .flatMap(AppLanguagePreference.parse) ?? .system,
-            transientOverride: nil
+            transientOverride: nil,
+            cachedSystemLanguage: resolveSystemLanguage(preferredLanguages: Locale.preferredLanguages),
+            observingLocale: false
         )
     )
 
+    private static func ensureLocaleObserver() {
+        let shouldRegister = stateLock.withLock { state -> Bool in
+            if state.observingLocale { return false }
+            state.observingLocale = true
+            return true
+        }
+        guard shouldRegister else { return }
+        NotificationCenter.default.addObserver(
+            forName: NSLocale.currentLocaleDidChangeNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            let resolved = resolveSystemLanguage(preferredLanguages: Locale.preferredLanguages)
+            stateLock.withLock { state in
+                state.cachedSystemLanguage = resolved
+            }
+            notifyChange()
+        }
+    }
+
     public static var language: AppLanguage {
+        ensureLocaleObserver()
         let state = stateLock.withLock { $0 }
         if let transient = state.transientOverride {
             return transient
@@ -85,7 +110,7 @@ public enum CastorLocalization {
         case .zhHans:
             return .zhHans
         case .system:
-            return resolveSystemLanguage(preferredLanguages: Locale.preferredLanguages)
+            return state.cachedSystemLanguage
         }
     }
 

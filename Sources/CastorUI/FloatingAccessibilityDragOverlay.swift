@@ -297,7 +297,7 @@ public struct FloatingAccessibilityDragHUDView: View {
 
     public var body: some View {
         TimelineView(.animation(
-            minimumInterval: 1.0 / 60.0,
+            minimumInterval: 1.0 / 30.0,
             paused: isSnapshot || state.isDragging
         )) { context in
             let bobOffset: CGFloat = {
@@ -429,7 +429,7 @@ public final class FloatingAccessibilityDragController {
         }
         ensurePanel()
         if pollTimer == nil {
-            let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     self?.syncPositionAndVisibility()
                 }
@@ -513,8 +513,7 @@ public final class FloatingAccessibilityDragController {
 
         guard !viewModel.tccTrusted,
               viewModel.currentStep == 0,
-              !userDismissed,
-              let settingsBounds = Self.findSystemSettingsWindowBounds() else {
+              !userDismissed else {
             if panel.isVisible {
                 panel.orderOut(nil)
             }
@@ -527,7 +526,8 @@ public final class FloatingAccessibilityDragController {
             frontBundle == "com.apple.systempreferences" ||
             (ownBundle != nil && frontBundle == ownBundle)
 
-        guard shouldShow else {
+        guard shouldShow,
+              let settingsBounds = Self.findSystemSettingsWindowBounds() else {
             if panel.isVisible {
                 panel.orderOut(nil)
             }

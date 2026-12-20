@@ -1,3 +1,5 @@
+import AppKit
+import CastorProtocol
 import SwiftUI
 
 public struct NewTaskSheetView: View {
@@ -67,6 +69,14 @@ public struct NewTaskSheetView: View {
             )
             .shadow(color: .black.opacity(0.58), radius: 30, y: 12)
         }
+        .onAppear {
+            Self.focusBriefTextEditor()
+        }
+        .onExitCommand {
+            if !draft.isSubmitting {
+                store.showNewTaskSheet = false
+            }
+        }
     }
 
     private var headerRow: some View {
@@ -131,10 +141,16 @@ public struct NewTaskSheetView: View {
             }
 
             if !store.availableConnectedFolders.isEmpty {
+                let canonicalDraft = draft.dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? ""
+                    : CastorPaths.canonicalPath(draft.dir)
+                let resolvedMount = draft.mountResolution?.mountDir.map(CastorPaths.canonicalPath)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(store.availableConnectedFolders, id: \.self) { folder in
-                            let selected = draft.dir == folder
+                            let canonicalFolder = CastorPaths.canonicalPath(folder)
+                            let selected = (!canonicalDraft.isEmpty && canonicalDraft == canonicalFolder) ||
+                                (resolvedMount != nil && resolvedMount == canonicalFolder)
                             Button {
                                 draft.dir = folder
                                 store.resolveDraftMount()
@@ -270,10 +286,11 @@ public struct NewTaskSheetView: View {
                 Spacer()
 
                 HStack(spacing: 4) {
+                    let timeoutChoices = Array(Set([5, 15, 30, max(1, draft.timeoutMinutes)])).sorted()
                     Text(L("Timeout:", zh: "超时："))
                         .font(.system(size: 11))
                         .foregroundStyle(ConsolePalette.textMuted)
-                    ForEach([5, 15, 30], id: \.self) { mins in
+                    ForEach(timeoutChoices, id: \.self) { mins in
                         let active = draft.timeoutMinutes == mins
                         Button {
                             draft.timeoutMinutes = mins
@@ -298,20 +315,28 @@ public struct NewTaskSheetView: View {
     }
 
     private var footerRow: some View {
-        HStack {
-            Text(L("Synced automatically with your CLI and AI editors.", zh: "任务状态自动与终端 CLI 及 AI 编辑器保持同步。"))
+        let isUnconnected = draft.mountResolution?.folderMode == "unconnected"
+        let canSubmit = !draft.dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !draft.briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+            !draft.isSubmitting &&
+            !isUnconnected
+
+        return HStack {
+            Text(
+                isUnconnected
+                    ? L("Connect this folder in Gemini Settings → Tasks → Connected Folders first.", zh: "请先在「Gemini 设置 → Tasks → Connected Folders」中授权该目录。")
+                    : L("Synced automatically with your CLI and AI editors · ⌘↩ to run", zh: "任务状态与终端及编辑器同步 · ⌘↩ 立即运行")
+            )
                 .font(.system(size: 11))
-                .foregroundStyle(ConsolePalette.textMuted)
+                .foregroundStyle(isUnconnected ? ConsolePalette.amber : ConsolePalette.textMuted)
+                .lineLimit(1)
+                .truncationMode(.tail)
 
             Spacer()
 
             ConsoleActionButton(L("Cancel", zh: "取消"), style: .glass, disabled: draft.isSubmitting) {
                 store.showNewTaskSheet = false
             }
-
-            let canSubmit = !draft.dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                !draft.briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                !draft.isSubmitting
 
             ConsoleActionButton(
                 draft.isSubmitting ? L("Starting...", zh: "启动中...") : L("Run Task", zh: "开始执行"),
@@ -321,6 +346,7 @@ public struct NewTaskSheetView: View {
             ) {
                 store.submitNewTask()
             }
+            .keyboardShortcut(.return, modifiers: .command)
         }
     }
 
@@ -348,72 +374,31 @@ public struct NewTaskSheetView: View {
         let selected = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
         let defaultTitle = store.currentGeminiModel.map { L("Default (\($0))", zh: "默认 (\($0))") } ?? L("Default (Auto)", zh: "默认（自动）")
 
-        return Menu {
-            Button {
-                draft.model = ""
-            } label: {
-                if selected.isEmpty {
-                    Label(defaultTitle, systemImage: "checkmark")
-                } else {
-                    Text(defaultTitle)
-                }
+        return HStack(spacing: 6) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(selected.isEmpty ? ConsolePalette.textMuted : ConsolePalette.cyanGlow)
+
+            Text(modelPickerLabelText)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(selected.isEmpty ? ConsolePalette.textSecondary : ConsolePalette.textPrimary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            Spacer(minLength: 6)
+
+            if store.isLoadingModels {
+                ProgressView()
+                    .controlSize(.mini)
+            } else {
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textSecondary)
             }
-
-            Divider()
-
-            ForEach(modelOptionsForMenu, id: \.self) { model in
-                let isSelected = !selected.isEmpty && selected.caseInsensitiveCompare(model) == .orderedSame
-                let isCurrent = store.currentGeminiModel?.caseInsensitiveCompare(model) == .orderedSame
-                let title = isCurrent ? L("\(model) · Current", zh: "\(model) · 当前") : model
-                Button {
-                    draft.model = model
-                } label: {
-                    if isSelected {
-                        Label(title, systemImage: "checkmark")
-                    } else {
-                        Text(title)
-                    }
-                }
-            }
-
-            Divider()
-
-            Button {
-                store.refreshAvailableModels(forceRefresh: true)
-            } label: {
-                Label(L("Refresh Models", zh: "刷新模型列表"), systemImage: "arrow.clockwise")
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(selected.isEmpty ? ConsolePalette.textMuted : ConsolePalette.cyanGlow)
-
-                Text(modelPickerLabelText)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(selected.isEmpty ? ConsolePalette.textSecondary : ConsolePalette.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                Spacer(minLength: 6)
-
-                if store.isLoadingModels {
-                    ProgressView()
-                        .controlSize(.mini)
-                } else {
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(ConsolePalette.textSecondary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .frame(width: 196)
+        .frame(width: 196, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color.black.opacity(0.30))
@@ -425,7 +410,76 @@ public struct NewTaskSheetView: View {
                         )
                 )
         )
+        .overlay {
+            Menu {
+                Button {
+                    draft.model = ""
+                } label: {
+                    if selected.isEmpty {
+                        Label(defaultTitle, systemImage: "checkmark")
+                    } else {
+                        Text(defaultTitle)
+                    }
+                }
+
+                Divider()
+
+                ForEach(modelOptionsForMenu, id: \.self) { model in
+                    let isSelected = !selected.isEmpty && selected.caseInsensitiveCompare(model) == .orderedSame
+                    let isCurrent = store.currentGeminiModel?.caseInsensitiveCompare(model) == .orderedSame
+                    let title = isCurrent ? L("\(model) · Current", zh: "\(model) · 当前") : model
+                    Button {
+                        draft.model = model
+                    } label: {
+                        if isSelected {
+                            Label(title, systemImage: "checkmark")
+                        } else {
+                            Text(title)
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button {
+                    store.refreshAvailableModels(forceRefresh: true)
+                } label: {
+                    Label(L("Refresh Models", zh: "刷新模型列表"), systemImage: "arrow.clockwise")
+                }
+            } label: {
+                Color.clear
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .accessibilityLabel(modelPickerLabelText)
+        }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .help(L("Choose which Gemini model runs this task", zh: "选择执行此任务的 Gemini 模型档位"))
+    }
+
+    private static func focusBriefTextEditor() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            guard let window = NSApp.keyWindow ?? NSApp.mainWindow,
+                  let root = window.contentView else {
+                return
+            }
+            if let textView = findLastEditableTextView(in: root) {
+                window.makeFirstResponder(textView)
+            }
+        }
+    }
+
+    private static func findLastEditableTextView(in view: NSView) -> NSTextView? {
+        var found: NSTextView?
+        if let tv = view as? NSTextView, tv.isEditable {
+            found = tv
+        }
+        for subview in view.subviews {
+            if let match = findLastEditableTextView(in: subview) {
+                found = match
+            }
+        }
+        return found
     }
 }

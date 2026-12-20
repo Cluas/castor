@@ -110,7 +110,7 @@ public enum UpdateStage: Sendable, Equatable {
         case .extracting:
             return L("Unpacking Castor.app…", zh: "正在解包 Castor.app…")
         case .installing:
-            return L("Installing update…", zh: "正在原子替换应用…")
+            return L("Installing update…", zh: "正在安装更新…")
         }
     }
 }
@@ -358,9 +358,16 @@ public final class CastorUpdater: ObservableObject {
             return
         }
 
+        let oldPid = ProcessInfo.processInfo.processIdentifier
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "sleep 0.6; open -n \"$1\"", "_", appURL.path]
+        process.arguments = [
+            "-c",
+            "while kill -0 \"$2\" 2>/dev/null; do sleep 0.1; done; open \"$1\"",
+            "_",
+            appURL.path,
+            "\(oldPid)",
+        ]
         do {
             try process.run()
         } catch {

@@ -85,6 +85,9 @@ public final class ConsoleStore: ObservableObject {
     @Published public var composerText: String = ""
     @Published public var isSendingComposer: Bool = false
     @Published public var copiedTextFeedback: String?
+    @Published public var hoveredTaskId: String? = nil
+    @Published public var pendingDeleteSlot: SlotRecord? = nil
+    @Published public var showUninstallConfirmation: Bool = false
     @Published public var toastMessage: String?
     @Published public var toastIsError: Bool = false
     @Published public var languagePreference: AppLanguagePreference = CastorLocalization.preference
@@ -118,12 +121,16 @@ public final class ConsoleStore: ObservableObject {
     public var onHideToMenuBarRequested: (() -> Void)?
 
     private var refreshTimer: Timer?
+    private var currentPollingIntervalSec: TimeInterval = 0
     private var subscribeTask: Task<Void, Never>?
+    private var eventDebounceTask: Task<Void, Never>?
     private var mountResolveTask: Task<Void, Never>?
     private var toastClearTask: Task<Void, Never>?
     private var copyClearTask: Task<Void, Never>?
     private var languageObserver: NSObjectProtocol?
     private var isStarted = false
+    private var lastSystemStateRefreshAt: Date = .distantPast
+    public private(set) var isConsoleVisible: Bool = true
 
     public init(
         initialTab: ConsoleTab = .tasks,
@@ -218,15 +225,7 @@ public final class ConsoleStore: ObservableObject {
         guard !isSnapshot, !isStarted else { return }
         isStarted = true
 
-        if refreshTimer == nil {
-            let timer = Timer(timeInterval: 2.5, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    await self?.refreshAll(quiet: true)
-                }
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            refreshTimer = timer
-        }
+        updateRefreshTimerCadence()
 
         if subscribeTask == nil {
             subscribeTask = Task.detached(priority: .utility) { [weak self] in
@@ -263,10 +262,48 @@ public final class ConsoleStore: ObservableObject {
         }
         refreshTimer?.invalidate()
         refreshTimer = nil
+        currentPollingIntervalSec = 0
+        eventDebounceTask?.cancel()
+        eventDebounceTask = nil
         subscribeTask?.cancel()
         subscribeTask = nil
         mountResolveTask?.cancel()
         mountResolveTask = nil
+    }
+
+    public func setConsoleVisible(_ visible: Bool) {
+        guard !isSnapshot, isConsoleVisible != visible else { return }
+        isConsoleVisible = visible
+        updateRefreshTimerCadence()
+        if visible && isStarted {
+            Task { @MainActor [weak self] in
+                await self?.refreshAll(quiet: true)
+            }
+        }
+    }
+
+    private func effectivePollingInterval() -> TimeInterval {
+        if !isConsoleVisible {
+            return 20.0
+        }
+        return activeTaskCount > 0 ? 2.5 : 8.0
+    }
+
+    private func updateRefreshTimerCadence() {
+        guard isStarted, !isSnapshot else { return }
+        let target = effectivePollingInterval()
+        if refreshTimer != nil, abs(currentPollingIntervalSec - target) < 0.1 {
+            return
+        }
+        refreshTimer?.invalidate()
+        let timer = Timer(timeInterval: target, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.refreshAll(quiet: true)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        refreshTimer = timer
+        currentPollingIntervalSec = target
     }
 
     public func syncLanguage() {
@@ -300,9 +337,33 @@ public final class ConsoleStore: ObservableObject {
 
     private func handleDaemonEvent(_ event: CDPEvent) {
         if Task.isCancelled { return }
-        Task { @MainActor [weak self] in
-            await self?.refreshAll(quiet: true)
+        eventDebounceTask?.cancel()
+        eventDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.refreshAll(quiet: true)
         }
+    }
+
+    private func shouldUpdateHealth(_ existing: DaemonHealthResult?, with incoming: DaemonHealthResult) -> Bool {
+        guard let existing else { return true }
+        if existing.daemonVersion != incoming.daemonVersion ||
+            existing.pid != incoming.pid ||
+            existing.tccTrusted != incoming.tccTrusted ||
+            existing.activeTaskCount != incoming.activeTaskCount ||
+            existing.idleSlotCount != incoming.idleSlotCount ||
+            existing.connectedFolders != incoming.connectedFolders ||
+            existing.activeUserAlias != incoming.activeUserAlias ||
+            existing.geminiInstalled != incoming.geminiInstalled ||
+            existing.geminiRunning != incoming.geminiRunning ||
+            existing.displayAsleep != incoming.displayAsleep ||
+            existing.screenLocked != incoming.screenLocked {
+            return true
+        }
+        if isConsoleVisible && selectedTab == .integrations && abs(existing.uptimeSec - incoming.uptimeSec) >= 1.0 {
+            return true
+        }
+        return false
     }
 
     // MARK: - Refresh RPCs
@@ -312,8 +373,32 @@ public final class ConsoleStore: ObservableObject {
         if !quiet { isRefreshing = true }
         defer { if !quiet { isRefreshing = false } }
 
-        let currentSelectedId = selectedTaskId
         let socketURL = CastorPaths.socketPath()
+
+        if !isConsoleVisible && quiet {
+            let health: DaemonHealthResult? = await Task.detached(priority: .utility) {
+                let client = UnixSocketClient(socketURL: socketURL)
+                return try? await client.callTyped(
+                    method: "daemon.health",
+                    timeoutSec: 2.0
+                )
+            }.value
+
+            let trustedNow = AXIsProcessTrusted()
+            if localTCCTrusted != trustedNow {
+                localTCCTrusted = trustedNow
+            }
+            applyDaemonHealth(health, trustedNow: trustedNow)
+            updateRefreshTimerCadence()
+            onStatusSummaryChanged?(
+                health?.activeTaskCount ?? activeTaskCount,
+                daemonConnected,
+                effectiveTCCTrusted
+            )
+            return
+        }
+
+        let currentSelectedId = selectedTaskId
 
         let snapshot = await Task.detached(priority: .userInitiated) {
             let client = UnixSocketClient(socketURL: socketURL)
@@ -346,24 +431,23 @@ public final class ConsoleStore: ObservableObject {
             return (health, list, pool, detail)
         }.value
 
-        localTCCTrusted = AXIsProcessTrusted()
-        onboardingViewModel.refreshSystemState()
-
-        if let health = snapshot.0 {
-            daemonConnected = true
-            daemonHealth = health
-            onboardingViewModel.daemonHealthy = true
-            onboardingViewModel.daemonPid = health.pid
-            onboardingViewModel.tccTrusted = health.tccTrusted || localTCCTrusted
-        } else {
-            daemonConnected = false
-            daemonHealth = nil
-            onboardingViewModel.daemonHealthy = false
-            onboardingViewModel.daemonPid = nil
+        let trustedNow = AXIsProcessTrusted()
+        if localTCCTrusted != trustedNow {
+            localTCCTrusted = trustedNow
         }
 
+        let now = Date()
+        if !quiet || selectedTab == .integrations || now.timeIntervalSince(lastSystemStateRefreshAt) >= 30.0 {
+            lastSystemStateRefreshAt = now
+            onboardingViewModel.refreshSystemStateAsync()
+        }
+
+        applyDaemonHealth(snapshot.0, trustedNow: trustedNow)
+
         if let list = snapshot.1 {
-            tasks = list.tasks
+            if tasks != list.tasks {
+                tasks = list.tasks
+            }
             if let sel = selectedTaskId {
                 if !tasks.contains(where: { $0.taskId == sel }) {
                     selectedTaskId = tasks.first?.taskId
@@ -374,12 +458,14 @@ public final class ConsoleStore: ObservableObject {
             }
         }
 
-        if let pool = snapshot.2 {
+        if let pool = snapshot.2, poolStatus != pool {
             poolStatus = pool
         }
 
         if let detail = snapshot.3, detail.task.taskId == selectedTaskId {
-            selectedTaskDetail = detail
+            if selectedTaskDetail != detail {
+                selectedTaskDetail = detail
+            }
         } else if let newSel = selectedTaskId,
                   selectedTaskDetail?.task.taskId != newSel,
                   snapshot.0 != nil {
@@ -394,11 +480,30 @@ public final class ConsoleStore: ObservableObject {
             resolveDraftMount()
         }
 
+        updateRefreshTimerCadence()
         onStatusSummaryChanged?(
             activeTaskCount,
             daemonConnected,
             effectiveTCCTrusted
         )
+    }
+
+    private func applyDaemonHealth(_ health: DaemonHealthResult?, trustedNow: Bool) {
+        if let health {
+            if !daemonConnected { daemonConnected = true }
+            if shouldUpdateHealth(daemonHealth, with: health) {
+                daemonHealth = health
+            }
+            if !onboardingViewModel.daemonHealthy { onboardingViewModel.daemonHealthy = true }
+            if onboardingViewModel.daemonPid != health.pid { onboardingViewModel.daemonPid = health.pid }
+            let mergedTCC = health.tccTrusted || trustedNow
+            if onboardingViewModel.tccTrusted != mergedTCC { onboardingViewModel.tccTrusted = mergedTCC }
+        } else {
+            if daemonConnected { daemonConnected = false }
+            if daemonHealth != nil { daemonHealth = nil }
+            if onboardingViewModel.daemonHealthy { onboardingViewModel.daemonHealthy = false }
+            if onboardingViewModel.daemonPid != nil { onboardingViewModel.daemonPid = nil }
+        }
     }
 
     public func refreshSelectedTaskDetail() async {
@@ -413,7 +518,7 @@ public final class ConsoleStore: ObservableObject {
             )
         }.value
 
-        if let detail, detail.task.taskId == selectedTaskId {
+        if let detail, detail.task.taskId == selectedTaskId, selectedTaskDetail != detail {
             selectedTaskDetail = detail
         }
     }
@@ -421,7 +526,6 @@ public final class ConsoleStore: ObservableObject {
     public func selectTab(_ tab: ConsoleTab) {
         selectedTab = tab
         if !isSnapshot {
-            NSApp.keyWindow?.makeFirstResponder(nil)
             Task { @MainActor [weak self] in
                 await self?.refreshAll(quiet: true)
             }

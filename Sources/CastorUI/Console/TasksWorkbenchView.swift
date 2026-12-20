@@ -55,26 +55,48 @@ public struct TasksWorkbenchView: View {
                 }
 
                 // Filter segmented strip
+                let activeCount = store.tasks.filter { !$0.phase.isTerminal }.count
+                let issuesCount = store.tasks.filter { $0.phase.isIssue }.count
                 HStack(spacing: 4) {
                     ForEach(ConsoleStore.TaskFilter.allCases, id: \.self) { filter in
                         let selected = store.taskFilter == filter
+                        let badgeCount: Int = {
+                            switch filter {
+                            case .active: return activeCount
+                            case .issues: return issuesCount
+                            case .all, .done: return 0
+                            }
+                        }()
                         Button {
                             store.taskFilter = filter
                         } label: {
-                            Text(filter.label)
-                                .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                                .foregroundStyle(selected ? .white : ConsolePalette.textSecondary)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(selected ? ConsolePalette.cyanGlow.opacity(0.20) : Color.white.opacity(0.001))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.45) : Color.white.opacity(0.001), lineWidth: 0.75)
+                            HStack(spacing: 4) {
+                                Text(filter.label)
+                                if badgeCount > 0 {
+                                    Text("\(badgeCount)")
+                                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(filter == .issues ? ConsolePalette.coral : ConsolePalette.cyanGlow)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(
+                                            Capsule().fill((filter == .issues ? ConsolePalette.coral : ConsolePalette.cyanGlow).opacity(0.16))
                                         )
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                }
+                            }
+                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .foregroundStyle(selected ? .white : ConsolePalette.textSecondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(selected ? ConsolePalette.cyanGlow.opacity(0.20) : Color.white.opacity(0.001))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.45) : Color.white.opacity(0.001), lineWidth: 0.75)
+                                    )
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         }
                         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .buttonStyle(.plain)
@@ -162,18 +184,18 @@ public struct TasksWorkbenchView: View {
 
     private func taskRow(_ task: TaskRecord) -> some View {
         let selected = store.selectedTaskId == task.taskId
+        let hovered = store.hoveredTaskId == task.taskId
         let tint = task.phase.badgeColor
         let titleText = ConsoleDisplayFormatter.cleanTitle(
             (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? task.convTitle!
                 : task.briefText
         )
-        let previewText: String = {
-            if let summary = task.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-                return summary
-            }
-            return task.briefText
-        }()
+        let previewText = ConsoleDisplayFormatter.cleanPreview(
+            summary: task.summary,
+            briefText: task.briefText,
+            titleText: titleText
+        )
 
         return Button {
             store.selectTask(task.taskId)
@@ -197,9 +219,11 @@ public struct TasksWorkbenchView: View {
                         .foregroundStyle(ConsolePalette.textMuted)
                 }
 
-                ConsoleInlineMarkdown.text(previewText, baseSize: 11, baseColor: ConsolePalette.textSecondary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                if !previewText.isEmpty {
+                    ConsoleInlineMarkdown.text(previewText, baseSize: 11, baseColor: ConsolePalette.textSecondary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
 
                 HStack(spacing: 6) {
                     Text(ConsolePathFormatter.shortName(task.projectDir))
@@ -229,16 +253,23 @@ public struct TasksWorkbenchView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(selected ? ConsolePalette.surfaceSelected : ConsolePalette.cardFill)
+                    .fill(selected ? ConsolePalette.surfaceSelected : (hovered ? Color.white.opacity(0.065) : ConsolePalette.cardFill))
                     .overlay(
                         RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.55) : ConsolePalette.cardBorder, lineWidth: 1)
+                            .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.55) : (hovered ? Color.white.opacity(0.18) : ConsolePalette.cardBorder), lineWidth: 1)
                     )
             )
             .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .buttonStyle(.plain)
+        .onHover { isHovered in
+            if isHovered {
+                store.hoveredTaskId = task.taskId
+            } else if store.hoveredTaskId == task.taskId {
+                store.hoveredTaskId = nil
+            }
+        }
     }
 
     // MARK: - Right Task Detail Pane
@@ -293,31 +324,30 @@ public struct TasksWorkbenchView: View {
             ? mappedEvents.count
             : mappedEvents.filter { !$0.isInternal }.count
 
-        return VStack(alignment: .leading, spacing: 11) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        ConsolePhaseBadge(phase: task.phase)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
+                HStack(spacing: 8) {
+                    ConsolePhaseBadge(phase: task.phase)
 
-                        if task.ephemeral {
-                            Text(L("Auto-clean", zh: "用完删除"))
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.9))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.11)))
-                        }
+                    if task.ephemeral {
+                        Text(L("Auto-clean", zh: "用完删除"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.9))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.11)))
                     }
-
-                    Text(headline)
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundStyle(ConsolePalette.textPrimary)
-                        .lineLimit(2)
                 }
 
                 Spacer()
 
                 HStack(spacing: 8) {
+                    if task.phase == .needsAttention {
+                        ConsoleActionButton(L("Open Gemini", zh: "前往 Gemini 确认"), icon: "sparkles", style: .primary, compact: true) {
+                            store.onboardingViewModel.openGeminiApp()
+                        }
+                    }
+
                     if !task.phase.isTerminal {
                         ConsoleActionButton(L("Cancel", zh: "取消"), icon: "stop.fill", style: .danger, compact: true) {
                             store.cancelSelectedTask()
@@ -345,13 +375,21 @@ public struct TasksWorkbenchView: View {
                 }
             }
 
+            Text(headline)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(ConsolePalette.textPrimary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
             // Metadata + Detail Tab Switcher
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Label(ConsolePathFormatter.tilde(task.projectDir), systemImage: "folder.fill")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(ConsolePalette.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .layoutPriority(1)
+                    .help(task.projectDir)
 
                 if let modelName = ConsoleDisplayFormatter.cleanModelName(task.model) {
                     Label(modelName, systemImage: "sparkles")
@@ -441,6 +479,35 @@ public struct TasksWorkbenchView: View {
         let isLongBrief = task.briefText.count > 180 || task.briefText.contains("\n")
         return ScrollView {
             VStack(alignment: .leading, spacing: 12) {
+                if task.phase == .needsAttention {
+                    HStack(spacing: 10) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(ConsolePalette.amber)
+
+                        Text(L(
+                            "Gemini is waiting for your confirmation in its window before continuing.",
+                            zh: "Gemini 正在等待你在其窗口中确认操作后才能继续执行。"
+                        ))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(ConsolePalette.textPrimary)
+                            .lineLimit(2)
+
+                        Spacer()
+
+                        ConsoleActionButton(L("Open Gemini", zh: "前往 Gemini 确认"), icon: "sparkles", style: .primary, compact: true) {
+                            store.onboardingViewModel.openGeminiApp()
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ConsolePalette.amber.opacity(0.11))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ConsolePalette.amber.opacity(0.35), lineWidth: 1))
+                    )
+                }
+
                 if let err = task.error {
                     VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 7) {
@@ -553,8 +620,9 @@ public struct TasksWorkbenchView: View {
                         } else {
                             ConsoleMarkdownView(
                                 markdown: cleanMarkdown,
-                                onCopyCode: { code in
-                                    store.copyText(code, label: "code")
+                                copiedCodeKey: store.copiedTextFeedback,
+                                onCopyCode: { code, key in
+                                    store.copyText(code, label: key)
                                     store.showToast(L("Code snippet copied", zh: "代码片段已复制"))
                                 }
                             )
@@ -630,8 +698,9 @@ public struct TasksWorkbenchView: View {
                         ConsoleMarkdownView(
                             markdown: task.briefText,
                             compact: true,
-                            onCopyCode: { code in
-                                store.copyText(code, label: "code")
+                            copiedCodeKey: store.copiedTextFeedback,
+                            onCopyCode: { code, key in
+                                store.copyText(code, label: key)
                                 store.showToast(L("Code snippet copied", zh: "代码片段已复制"))
                             }
                         )

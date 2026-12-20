@@ -122,6 +122,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     private var activeTaskCount: Int = 0
     private var daemonOnline: Bool = false
     private var tccTrusted: Bool = AXIsProcessTrusted()
+    private var hideGeneration: Int = 0
 
     init(store: ConsoleStore, initialTab: ConsoleStore.ConsoleTab, openNewTask: Bool) {
         self.store = store
@@ -257,26 +258,28 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             }
             window.makeKeyAndOrderFront(nil)
         }
+        hideGeneration += 1
         NSApp.activate(ignoringOtherApps: true)
-
-        Task { @MainActor [weak self] in
-            await self?.store.refreshAll(quiet: true)
-        }
+        store.setConsoleVisible(true)
     }
 
     private func hideConsoleToMenuBar() {
         guard let window = consoleWindow, window.isVisible else {
+            store.setConsoleVisible(false)
             updateDockPolicy()
             return
         }
+        hideGeneration += 1
+        let expectedGen = hideGeneration
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.14
             window.animator().alphaValue = 0.0
         }, completionHandler: { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.hideGeneration == expectedGen else { return }
                 self.consoleWindow?.orderOut(nil)
                 self.consoleWindow?.alphaValue = 1.0
+                self.store.setConsoleVisible(false)
                 self.updateDockPolicy()
             }
         })

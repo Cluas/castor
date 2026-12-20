@@ -33,6 +33,7 @@ public final class OnboardingViewModel: ObservableObject {
     @Published public var tccResetFailed: Bool = false
     @Published public var languagePreference: AppLanguagePreference = CastorLocalization.preference
     @Published public var appLanguage: AppLanguage = CastorLocalization.language
+    @Published public var isAppActive: Bool = true
 
     public let appBundleURL: URL
     public let targetBinaryPath: String
@@ -45,7 +46,10 @@ public final class OnboardingViewModel: ObservableObject {
     public var onOnboardingCompleted: (() -> Void)?
 
     private var tccPollTimer: Timer?
+    private var tccPollTicks: Int = 0
+    private var isRefreshingSystemState: Bool = false
     private var appActiveObserver: NSObjectProtocol?
+    private var appResignObserver: NSObjectProtocol?
     private var tccDistributedObserver: NSObjectProtocol?
     private var languageObserver: NSObjectProtocol?
 
@@ -133,10 +137,22 @@ public final class OnboardingViewModel: ObservableObject {
     public func startPollingTCC() {
         guard !isSnapshot else { return }
 
+        tccPollTicks = 0
         if tccPollTimer == nil {
             let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    self?.updateTCCStatus()
+                    guard let self else { return }
+                    self.tccPollTicks += 1
+                    if self.tccTrusted || self.currentStep != 0 {
+                        self.tccPollTimer?.invalidate()
+                        self.tccPollTimer = nil
+                        return
+                    }
+                    // Poll every 0.5s for the first 30s, then back off to 2.0s and rely on notifications.
+                    if self.tccPollTicks > 60 && (self.tccPollTicks % 4) != 0 {
+                        return
+                    }
+                    self.updateTCCStatus()
                 }
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -150,7 +166,20 @@ public final class OnboardingViewModel: ObservableObject {
                 queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.isAppActive = true
                     self?.updateTCCStatus()
+                }
+            }
+        }
+
+        if appResignObserver == nil {
+            appResignObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.isAppActive = false
                 }
             }
         }
@@ -189,6 +218,10 @@ public final class OnboardingViewModel: ObservableObject {
             NotificationCenter.default.removeObserver(obs)
             appActiveObserver = nil
         }
+        if let obs = appResignObserver {
+            NotificationCenter.default.removeObserver(obs)
+            appResignObserver = nil
+        }
         if let obs = tccDistributedObserver {
             DistributedNotificationCenter.default().removeObserver(obs)
             tccDistributedObserver = nil
@@ -210,12 +243,55 @@ public final class OnboardingViewModel: ObservableObject {
     }
 
     public func refreshSystemState() {
-        tccTrusted = AXIsProcessTrusted()
-        geminiInstalled = SystemWatchdog.isGeminiInstalled()
-        geminiRunning = SystemWatchdog.runningGeminiPID() != nil
+        let trusted = AXIsProcessTrusted()
+        let installed = SystemWatchdog.isGeminiInstalled()
+        let running = SystemWatchdog.runningGeminiPID() != nil
         let alias = AccountBookmarks.resolveActiveUserAlias()
-        activeUserAlias = alias
-        connectedFolders = AccountBookmarks.readAuthorizedConnectedFolders(activeUserAlias: alias)
+        let folders = AccountBookmarks.readAuthorizedConnectedFolders(activeUserAlias: alias)
+        applySystemState(
+            tccTrusted: trusted,
+            geminiInstalled: installed,
+            geminiRunning: running,
+            activeUserAlias: alias,
+            connectedFolders: folders
+        )
+    }
+
+    public func refreshSystemStateAsync() {
+        guard !isSnapshot, !isRefreshingSystemState else { return }
+        isRefreshingSystemState = true
+        Task { @MainActor [weak self] in
+            let snapshot = await Task.detached(priority: .utility) {
+                let installed = SystemWatchdog.isGeminiInstalled()
+                let running = SystemWatchdog.runningGeminiPID() != nil
+                let alias = AccountBookmarks.resolveActiveUserAlias()
+                let folders = AccountBookmarks.readAuthorizedConnectedFolders(activeUserAlias: alias)
+                return (installed, running, alias, folders)
+            }.value
+            guard let self else { return }
+            self.isRefreshingSystemState = false
+            self.applySystemState(
+                tccTrusted: AXIsProcessTrusted(),
+                geminiInstalled: snapshot.0,
+                geminiRunning: snapshot.1,
+                activeUserAlias: snapshot.2,
+                connectedFolders: snapshot.3
+            )
+        }
+    }
+
+    private func applySystemState(
+        tccTrusted trusted: Bool,
+        geminiInstalled installed: Bool,
+        geminiRunning running: Bool,
+        activeUserAlias alias: String?,
+        connectedFolders folders: [String]
+    ) {
+        if tccTrusted != trusted { tccTrusted = trusted }
+        if geminiInstalled != installed { geminiInstalled = installed }
+        if geminiRunning != running { geminiRunning = running }
+        if activeUserAlias != alias { activeUserAlias = alias }
+        if connectedFolders != folders { connectedFolders = folders }
     }
 
     public func detectAgents() {
@@ -322,7 +398,7 @@ public final class OnboardingViewModel: ObservableObject {
         } else {
             flags = 0
         }
-        return (flags & 0x0002) != 0 || (dict[kSecCodeInfoTeamIdentifier as String] == nil)
+        return (flags & 0x0002) != 0
     }
 
     public func revealAppInFinder() {
@@ -384,11 +460,12 @@ public final class OnboardingViewModel: ObservableObject {
                 }
 
                 for agent in agentsToSetup {
-                    self.installStatusMessage = L("Connecting \(agent.rawValue)...", zh: "正在接入 \(agent.rawValue)…")
+                    let displayName = Self.agentDisplayName(agent)
+                    self.installStatusMessage = L("Connecting \(displayName)...", zh: "正在接入 \(displayName)…")
                     try await Task.detached(priority: .userInitiated) {
                         _ = try AgentSetup.run(agent: agent, binaryPath: binaryPath)
                     }.value
-                    notes.append(L("Connected \(agent.rawValue)", zh: "已接入 \(agent.rawValue)"))
+                    notes.append(L("Connected \(displayName)", zh: "已接入 \(displayName)"))
                 }
 
                 if agentsToSetup.isEmpty {
@@ -438,6 +515,16 @@ public final class OnboardingViewModel: ObservableObject {
         }
         try fm.createSymbolicLink(at: linkURL, withDestinationURL: URL(fileURLWithPath: binaryPath))
         return linkURL.path
+    }
+
+    private nonisolated static func agentDisplayName(_ agent: AgentTarget) -> String {
+        switch agent {
+        case .antigravity: return "Antigravity CLI"
+        case .claude: return "Claude Code"
+        case .codex: return "Codex CLI"
+        case .cursor: return "Cursor"
+        case .all: return "All Agents"
+        }
     }
 
     private nonisolated static func installWorkerSkillOnly() throws {

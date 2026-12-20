@@ -149,7 +149,7 @@ public final class UnixSocketClient: CDPClientProtocol, @unchecked Sendable {
 
                 while !state.isCancelled {
                     var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-                    let pollResult = Darwin.poll(&pfd, 1, 100)
+                    let pollResult = Darwin.poll(&pfd, 1, 1000)
                     if state.isCancelled {
                         return
                     }

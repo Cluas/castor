@@ -91,66 +91,67 @@ public struct OnboardingView: View {
     // MARK: - Titlebar-Aligned Stepper Header
 
     private var titlebarStepper: some View {
-        ZStack {
-            // Left traffic-light safe zone + right language toggle & brand badge
-            HStack(spacing: 8) {
-                Spacer().frame(width: 74)
-                Spacer()
+        // Left traffic-light safe zone + stepper + right language toggle & brand badge
+        HStack(spacing: 8) {
+            Spacer().frame(width: 72)
 
-                Button {
-                    let next: AppLanguagePreference = viewModel.appLanguage == .zhHans ? .en : .zhHans
-                    viewModel.setLanguagePreference(next)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "globe")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(CastorPalette.cyanGlow.opacity(0.85))
-                        Text(viewModel.appLanguage == .zhHans ? "中文 / EN" : "EN / 中文")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.82))
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule()
-                            .fill(Color.white.opacity(0.05))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75))
-                    )
-                    .contentShape(Capsule())
-                }
-                .contentShape(Capsule())
-                .buttonStyle(.plain)
-                .help(L("Switch interface language", zh: "切换中英文界面"))
+            HStack(spacing: 6) {
+                stepperNode(index: 0, label: L("Accessibility", zh: "辅助功能授权"))
+                stepperConnector(active: viewModel.currentStep >= 1 || (!viewModel.isSnapshot && viewModel.tccTrusted))
+                stepperNode(index: 1, label: L("Finish Setup", zh: "完成配置"))
+            }
 
-                HStack(spacing: 7) {
-                    Image(nsImage: CastorIconLoader.loadNSImage(preferredFileURL: viewModel.appBundleURL))
-                        .resizable()
-                        .aspectRatio(contentMode: .fit)
-                        .frame(width: 18, height: 18)
-                        .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                    Text("CASTOR")
-                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                        .tracking(1.1)
-                        .foregroundStyle(.white.opacity(0.86))
-                    Text("v\(CastorVersion.appVersion)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+            Spacer(minLength: 8)
+
+            Button {
+                let next: AppLanguagePreference = viewModel.appLanguage == .zhHans ? .en : .zhHans
+                viewModel.setLanguagePreference(next)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(CastorPalette.cyanGlow.opacity(0.85))
+                    Text(viewModel.appLanguage == .zhHans ? "中文 / EN" : "EN / 中文")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .background(
                     Capsule()
                         .fill(Color.white.opacity(0.05))
                         .overlay(Capsule().strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75))
                 )
+                .contentShape(Capsule())
             }
+            .contentShape(Capsule())
+            .buttonStyle(.plain)
+            .help(L("Switch interface language", zh: "切换中英文界面"))
 
-            // Centered connected 2-step stepper
-            HStack(spacing: 8) {
-                stepperNode(index: 0, label: L("Accessibility", zh: "辅助功能授权"))
-                stepperConnector(active: viewModel.currentStep >= 1 || (!viewModel.isSnapshot && viewModel.tccTrusted))
-                stepperNode(index: 1, label: L("Finish Setup", zh: "完成配置"))
+            HStack(spacing: 7) {
+                Image(nsImage: CastorIconLoader.loadNSImage(preferredFileURL: viewModel.appBundleURL))
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 18, height: 18)
+                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                Text("CASTOR")
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .tracking(1.1)
+                    .foregroundStyle(.white.opacity(0.86))
+                Text("v\(CastorVersion.appVersion)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(CastorPalette.cyanGlow.opacity(0.85))
             }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                Capsule()
+                    .fill(Color.white.opacity(0.05))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.09), lineWidth: 0.75))
+            )
         }
     }
 
@@ -229,8 +230,8 @@ public struct OnboardingView: View {
                     .foregroundStyle(.white)
 
                 Text(L(
-                    "Drag the Castor icon onto System Settings → Privacy & Security → Accessibility so Castor can run Gemini tasks in the background.",
-                    zh: "将左侧 Castor 图标拖入「系统设置 → 隐私与安全性 → 辅助功能」，即可让 Castor 在后台静默驱动 Gemini 执行任务。"
+                    "Drag the Castor icon onto the real System Settings → Privacy & Security → Accessibility window (or use the floating helper bar at the bottom of Settings).",
+                    zh: "将左侧 Castor 图标拖入真正的 macOS「系统设置 → 隐私与安全性 → 辅助功能」窗口（或使用系统设置底部的悬浮拖拽条）。"
                 ))
                     .font(.system(size: 12.5))
                     .foregroundStyle(.white.opacity(0.68))
@@ -341,7 +342,7 @@ public struct OnboardingView: View {
             messageText = viewModel.isAdHocSigned
                 ? L(
                     "Already toggled ON after an update? Reset the cached macOS permission first.",
-                    zh: "重编或更新后若列表中开关已打开但仍提示待授权？请先清除旧权限记录。"
+                    zh: "更新后若列表中开关已打开但仍提示待授权？请先清除旧权限记录。"
                 )
                 : L(
                     "Already toggled ON in Settings? Reset the cached macOS permission and re-add.",
@@ -360,7 +361,7 @@ public struct OnboardingView: View {
             Text(messageText)
                 .font(.system(size: 11.5))
                 .foregroundStyle(textColor)
-                .lineLimit(1)
+                .lineLimit(2)
                 .truncationMode(.tail)
 
             Spacer(minLength: 8)
@@ -394,9 +395,10 @@ public struct OnboardingView: View {
 
     private var dragGuideStage: some View {
         let previewTrusted = !viewModel.isSnapshot && viewModel.tccTrusted
+        let isAnimationPaused = viewModel.isSnapshot || viewModel.isDraggingApp || previewTrusted || !viewModel.isAppActive
         return TimelineView(.animation(
-            minimumInterval: 1.0 / 60.0,
-            paused: viewModel.isSnapshot || viewModel.isDraggingApp || previewTrusted
+            minimumInterval: 1.0 / 30.0,
+            paused: isAnimationPaused
         )) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             let progress: Double = {
@@ -487,7 +489,7 @@ public struct OnboardingView: View {
                                 .font(.system(size: 9.5, weight: .semibold))
                             Text(previewTrusted
                                  ? L("Verified", zh: "已通过验证")
-                                 : (viewModel.isDraggingApp ? L("Drop in Settings", zh: "松手放入列表") : L("Drag onto Settings", zh: "拖入右侧系统设置")))
+                                 : (viewModel.isDraggingApp ? L("Drop in Settings", zh: "松手放入列表") : L("Drag to System Settings", zh: "拖到系统设置窗口")))
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                         .foregroundStyle(previewTrusted ? CastorPalette.emerald : CastorPalette.cyanGlow)
@@ -556,19 +558,27 @@ public struct OnboardingView: View {
                     }
                     .frame(height: 120)
 
-                    // Right: Miniature macOS System Settings -> Accessibility window card
+                    // Right: Miniature macOS System Settings -> Accessibility preview card
                     let dropActive = previewTrusted || progress > 0.78
                     VStack(alignment: .leading, spacing: 9) {
-                        // Window chrome bar
-                        HStack(spacing: 5) {
-                            Circle().fill(Color(red: 1.0, green: 0.37, blue: 0.34)).frame(width: 7, height: 7)
-                            Circle().fill(Color(red: 1.0, green: 0.74, blue: 0.18)).frame(width: 7, height: 7)
-                            Circle().fill(Color(red: 0.15, green: 0.79, blue: 0.25)).frame(width: 7, height: 7)
-                            Spacer()
+                        // Window chrome bar with centered title and Preview badge
+                        ZStack {
+                            HStack(spacing: 5) {
+                                Circle().fill(Color(red: 1.0, green: 0.37, blue: 0.34)).frame(width: 7, height: 7)
+                                Circle().fill(Color(red: 1.0, green: 0.74, blue: 0.18)).frame(width: 7, height: 7)
+                                Circle().fill(Color(red: 0.15, green: 0.79, blue: 0.25)).frame(width: 7, height: 7)
+                                Spacer()
+                                Text(L("Preview", zh: "示意"))
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.white.opacity(0.45))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                            }
+
                             Text(L("System Settings", zh: "系统设置"))
                                 .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.48))
-                            Spacer()
+                                .foregroundStyle(.white.opacity(0.55))
                         }
 
                         HStack(spacing: 7) {
@@ -621,7 +631,7 @@ public struct OnboardingView: View {
                                 Text("Castor")
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(.white.opacity(dropActive ? 0.98 : 0.72))
-                                Text(dropActive ? L("Enabled", zh: "已启用") : L("Drop Castor.app here", zh: "将 Castor.app 拖到此处"))
+                                Text(dropActive ? L("Enabled", zh: "已启用") : L("Drop in macOS Settings", zh: "放入真正的系统设置列表"))
                                     .font(.system(size: 9.5, weight: .medium))
                                     .foregroundStyle(dropActive ? CastorPalette.emerald : CastorPalette.cyanGlow.opacity(0.75))
                             }
@@ -638,10 +648,8 @@ public struct OnboardingView: View {
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(
-                                            dropActive ? CastorPalette.emerald.opacity(0.78) : CastorPalette.cyanGlow.opacity(0.45),
-                                            style: dropActive
-                                                ? StrokeStyle(lineWidth: 1.5)
-                                                : StrokeStyle(lineWidth: 1.2, dash: [4, 3])
+                                            dropActive ? CastorPalette.emerald.opacity(0.70) : Color.white.opacity(0.14),
+                                            lineWidth: dropActive ? 1.4 : 0.9
                                         )
                                 )
                         )
@@ -698,12 +706,14 @@ public struct OnboardingView: View {
                 serviceSwitchCard(
                     title: L("Start at Login", zh: "登录时自动启动"),
                     subtitle: L("Runs quietly in the background", zh: "后台静默守护运行"),
+                    monospacedSubtitle: false,
                     icon: "bolt.shield.fill",
                     isOn: $viewModel.installLaunchAgent
                 )
                 serviceSwitchCard(
                     title: L("Command-Line Tool", zh: "命令行工具"),
                     subtitle: "~/.local/bin/castor",
+                    monospacedSubtitle: true,
                     icon: "terminal.fill",
                     isOn: $viewModel.installCliSymlink
                 )
@@ -913,7 +923,7 @@ public struct OnboardingView: View {
         }
     }
 
-    private func serviceSwitchCard(title: String, subtitle: String, icon: String, isOn: Binding<Bool>) -> some View {
+    private func serviceSwitchCard(title: String, subtitle: String, monospacedSubtitle: Bool, icon: String, isOn: Binding<Bool>) -> some View {
         Button {
             isOn.wrappedValue.toggle()
         } label: {
@@ -932,8 +942,8 @@ public struct OnboardingView: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.white)
                     Text(subtitle)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.50))
+                        .font(monospacedSubtitle ? .system(size: 10.5, design: .monospaced) : .system(size: 10.5))
+                        .foregroundStyle(.white.opacity(0.56))
                         .lineLimit(1)
                 }
 
