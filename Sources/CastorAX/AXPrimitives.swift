@@ -9,7 +9,24 @@ public func restorePreviousNonGeminiApp(_ prevApp: NSRunningApplication, geminiP
           !prevApp.isTerminated else {
         return false
     }
-    return prevApp.activate()
+    let prevAXApp = AXUIElementCreateApplication(prevApp.processIdentifier)
+    if AXPrimitives.axBool(prevAXApp, kAXFrontmostAttribute) == true ||
+       NSWorkspace.shared.frontmostApplication?.processIdentifier == prevApp.processIdentifier {
+        return true
+    }
+    if AXUIElementSetAttributeValue(prevAXApp, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success {
+        for _ in 0..<6 {
+            if AXPrimitives.axBool(prevAXApp, kAXFrontmostAttribute) == true ||
+               NSWorkspace.shared.frontmostApplication?.processIdentifier == prevApp.processIdentifier {
+                return true
+            }
+            usleep(20_000)
+        }
+    }
+    let ok = prevApp.activate()
+    return ok ||
+           AXPrimitives.axBool(prevAXApp, kAXFrontmostAttribute) == true ||
+           NSWorkspace.shared.frontmostApplication?.processIdentifier == prevApp.processIdentifier
 }
 
 internal enum AXTuning {
@@ -27,7 +44,9 @@ internal enum AXTuning {
     static let submitVerifyHalfTimeoutSec: Double = 2.5
     static let backupPromptPostDispatchWaitSec: Double = 1.5
     static let backupPromptDismissWaitSec: Double = 2.0
-    static let maxReuseScanCandidates = 15
+    static let maxReuseScanCandidates = 3
+    static let maxStrictReuseScanCandidates = 8
+    static let taskFolderChipSettleSec: Double = 0.6
     static let sidebarToggleTimeoutSec: Double = 1.5
     static let convSwitchTimeoutSec: Double = 1.5
     static let sidebarScrollStep: Double = 0.08
@@ -1130,21 +1149,41 @@ public enum AXPrimitives {
         return (seen, startModel.isEmpty ? nil : startModel)
     }
 
-    // MARK: - Desktop Snapshot & Restore (for explicit folder-menu paths only)
+    // MARK: - Desktop Snapshot & Restore
+
+    public static func isGeminiFrontmostApp(
+        frontmostBundleID: String?,
+        frontmostPID: pid_t?,
+        geminiPID: pid_t
+    ) -> Bool {
+        frontmostBundleID == GeminiConstants.bundleID ||
+        (frontmostPID != nil && frontmostPID == geminiPID)
+    }
+
+    internal static func isGeminiCurrentlyFrontmost(geminiPID: pid_t) -> Bool {
+        let fm = NSWorkspace.shared.frontmostApplication
+        if isGeminiFrontmostApp(
+            frontmostBundleID: fm?.bundleIdentifier,
+            frontmostPID: fm?.processIdentifier,
+            geminiPID: geminiPID
+        ) {
+            return true
+        }
+        return axBool(AXUIElementCreateApplication(geminiPID), kAXFrontmostAttribute) == true
+    }
 
     internal static func captureDesktopSnapshot(
         geminiPID: pid_t,
         axApp: AXUIElement,
-        mw: AXUIElement
+        mw: AXUIElement?
     ) -> DesktopSnapshot {
         let frontmost = NSWorkspace.shared.frontmostApplication
         let geminiState: String
-        if axBool(mw, kAXMinimizedAttribute) == true {
+        if let mw, axBool(mw, kAXMinimizedAttribute) == true {
             geminiState = "minimized"
         } else if SystemWatchdog.isGeminiHidden(pid: geminiPID, axApp: axApp) {
             geminiState = "hidden"
-        } else if frontmost?.bundleIdentifier == GeminiConstants.bundleID ||
-                  frontmost?.processIdentifier == geminiPID {
+        } else if isGeminiCurrentlyFrontmost(geminiPID: geminiPID) {
             geminiState = "front"
         } else {
             geminiState = "behind"
@@ -1154,8 +1193,11 @@ public enum AXPrimitives {
         var prevFocused: AXUIElement? = nil
         let prevName = frontmost?.localizedName ?? ""
         if let fm = frontmost,
-           fm.bundleIdentifier != GeminiConstants.bundleID,
-           fm.processIdentifier != geminiPID,
+           !isGeminiFrontmostApp(
+               frontmostBundleID: fm.bundleIdentifier,
+               frontmostPID: fm.processIdentifier,
+               geminiPID: geminiPID
+           ),
            !fm.isTerminated {
             prevApp = fm
             let prevAXApp = AXUIElementCreateApplication(fm.processIdentifier)
@@ -1183,6 +1225,7 @@ public enum AXPrimitives {
             hasPrevNonGeminiApp: snapshot.prevNonGeminiApp != nil,
             hasPrevFocus: snapshot.prevFocusedElement != nil
         )
+        let geminiStoleFocus = isGeminiCurrentlyFrontmost(geminiPID: geminiPID)
         var executed: [String] = []
         for step in planned {
             switch step {
@@ -1197,11 +1240,13 @@ public enum AXPrimitives {
                     executed.append(step)
                 }
             case "reactivate_prev_app":
+                guard geminiStoleFocus || isGeminiCurrentlyFrontmost(geminiPID: geminiPID) else { continue }
                 if let prevApp = snapshot.prevNonGeminiApp,
                    restorePreviousNonGeminiApp(prevApp, geminiPID: geminiPID) {
                     executed.append(step)
                 }
             case "restore_prev_focus":
+                guard geminiStoleFocus || isGeminiCurrentlyFrontmost(geminiPID: geminiPID) else { continue }
                 if let focusedEl = snapshot.prevFocusedElement {
                     if AXUIElementSetAttributeValue(focusedEl, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success {
                         executed.append(step)
@@ -1213,5 +1258,21 @@ public enum AXPrimitives {
         }
         let elapsed = (Date().timeIntervalSince(t0) * 1000.0).rounded() / 1000.0
         return (!executed.isEmpty || planned.isEmpty, executed, elapsed)
+    }
+
+    internal static func restoreDesktopIfFocusStolen(
+        snapshot: DesktopSnapshot,
+        geminiPID: pid_t,
+        axApp: AXUIElement
+    ) {
+        guard snapshot.geminiPrevState != "front" else { return }
+        let stoleFrontmost = isGeminiCurrentlyFrontmost(geminiPID: geminiPID)
+        let unhidden = snapshot.geminiPrevState == "hidden" && !SystemWatchdog.isGeminiHidden(pid: geminiPID, axApp: axApp)
+        let unminimized: Bool = {
+            guard snapshot.geminiPrevState == "minimized", let mw = getMainWindow(axApp) else { return false }
+            return axBool(mw, kAXMinimizedAttribute) != true
+        }()
+        guard stoleFrontmost || unhidden || unminimized else { return }
+        _ = restoreDesktopAfterFolderMenu(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
     }
 }

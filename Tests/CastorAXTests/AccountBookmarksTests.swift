@@ -213,4 +213,57 @@ struct AccountBookmarksTests {
         #expect(res.mountDir == "/Users/alice/work/app")
         #expect(!res.connectedFolders.contains("/tmp"))
     }
+
+    @Test("Pre-attached folder chip safety check accepts unique basenames and rejects collisions")
+    func preattachedFolderChipCheck() {
+        let uniqueFolders = [
+            "/Users/alice/code",
+            "/Users/alice/code/x",
+            "/Users/alice/notes",
+        ]
+        #expect(AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/Users/alice/code/x",
+            authorizedFolders: uniqueFolders
+        ))
+        #expect(AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/Users/alice/code/",
+            authorizedFolders: uniqueFolders
+        ))
+
+        let collidingFolders = [
+            "/Users/alice/a/work",
+            "/Users/alice/b/work",
+            "/Users/alice/code/x",
+        ]
+        #expect(!AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/Users/alice/a/work",
+            authorizedFolders: collidingFolders
+        ))
+        #expect(!AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/Users/alice/b/work",
+            authorizedFolders: collidingFolders
+        ))
+        #expect(AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/Users/alice/code/x",
+            authorizedFolders: collidingFolders
+        ))
+
+        // Unlisted, empty, or disallowed roots must be rejected.
+        #expect(!AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/Users/alice/other",
+            authorizedFolders: uniqueFolders
+        ))
+        #expect(!AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/Users/alice/code/x",
+            authorizedFolders: []
+        ))
+        #expect(!AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/",
+            authorizedFolders: ["/"]
+        ))
+        #expect(!AccountBookmarks.canKeepPreattachedFolderChip(
+            expectedMountCanonical: "/tmp",
+            authorizedFolders: ["/tmp"]
+        ))
+    }
 }

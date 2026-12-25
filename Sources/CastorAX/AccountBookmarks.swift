@@ -231,6 +231,32 @@ public enum AccountBookmarks {
         return best
     }
 
+    /// Returns true only when `expectedMountCanonical` is an allowed mount root whose basename uniquely
+    /// identifies it among `authorizedFolders`, proving a pre-attached folder chip matches this mount.
+    public static func canKeepPreattachedFolderChip(
+        expectedMountCanonical: String,
+        authorizedFolders: [String]
+    ) -> Bool {
+        let expected = canonicalPath(expectedMountCanonical)
+        guard isAllowedMountRoot(expected) else { return false }
+        let base = URL(fileURLWithPath: expected).lastPathComponent
+        guard !base.isEmpty, base != "/" else { return false }
+
+        var canonicalAuthorized: [String] = []
+        var seen: Set<String> = []
+        for raw in authorizedFolders {
+            let canon = canonicalPath(raw)
+            if seen.insert(canon).inserted {
+                canonicalAuthorized.append(canon)
+            }
+        }
+
+        let sameBase = canonicalAuthorized.filter {
+            URL(fileURLWithPath: $0).lastPathComponent == base
+        }
+        return sameBase.count == 1 && sameBase[0] == expected
+    }
+
     public static func resolveMount(
         targetDir: String,
         environment: [String: String] = ProcessInfo.processInfo.environment

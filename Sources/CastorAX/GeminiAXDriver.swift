@@ -245,6 +245,14 @@ public final actor GeminiAXDriver: AXDriving {
             try Self.requireTCC()
             let geminiPID = try Self.requireRunningGemini()
             let axApp = AXUIElementCreateApplication(geminiPID)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(
+                geminiPID: geminiPID,
+                axApp: axApp,
+                mw: AXPrimitives.getMainWindow(axApp)
+            )
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
+            }
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   let mw = AXPrimitives.getMainWindow(axApp) else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏")
@@ -280,6 +288,14 @@ public final actor GeminiAXDriver: AXDriving {
             try Self.requireTCC()
             let geminiPID = try Self.requireRunningGemini()
             let axApp = AXUIElementCreateApplication(geminiPID)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(
+                geminiPID: geminiPID,
+                axApp: axApp,
+                mw: AXPrimitives.getMainWindow(axApp)
+            )
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
+            }
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏，无法停止会话")
@@ -367,6 +383,14 @@ public final actor GeminiAXDriver: AXDriving {
             try Self.requireTCC()
             let geminiPID = try Self.requireRunningGemini()
             let axApp = AXUIElementCreateApplication(geminiPID)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(
+                geminiPID: geminiPID,
+                axApp: axApp,
+                mw: AXPrimitives.getMainWindow(axApp)
+            )
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
+            }
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏")
@@ -536,6 +560,10 @@ public final actor GeminiAXDriver: AXDriving {
             let geminiPID = try Self.ensureGeminiRunning()
             let axApp = AXUIElementCreateApplication(geminiPID)
             let mw = try Self.ensureMainWindow(axApp, geminiPID: geminiPID)
+            let dispatchSnapshot = AXPrimitives.captureDesktopSnapshot(geminiPID: geminiPID, axApp: axApp, mw: mw)
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: dispatchSnapshot, geminiPID: geminiPID, axApp: axApp)
+            }
             AXPrimitives.dismissStaleDialogs(axApp)
 
             let reuse = Self.selectReusableMountedConversation(
@@ -543,6 +571,7 @@ public final actor GeminiAXDriver: AXDriving {
                 mountCanonical: resolvedMount,
                 preferredConvIds: preferredConvIds,
                 excludedConvIds: excludedSet,
+                maxUnregisteredScan: allowFolderMenu ? AXTuning.maxReuseScanCandidates : AXTuning.maxStrictReuseScanCandidates,
                 environment: env
             )
 
@@ -589,7 +618,13 @@ public final actor GeminiAXDriver: AXDriving {
             }
             defer { ensureRestored() }
 
-            guard Self.startNewTask(axApp, mw) else {
+            let newTask = Self.startNewTask(
+                axApp,
+                mw,
+                expectedMountCanonical: resolvedMount,
+                authorizedFolders: connected
+            )
+            guard newTask.ok else {
                 ensureRestored()
                 throw CastorError(
                     code: .windowUnavailable,
@@ -598,21 +633,28 @@ public final actor GeminiAXDriver: AXDriving {
                 )
             }
 
-            let conn = Self.connectFolderViaMenu(
-                axApp,
-                targetDir: absDir,
-                preferredMountDir: resolvedMount,
-                environment: env
-            )
-            ensureRestored()
-
-            guard conn.ok else {
-                let code: CastorErrorCode = (conn.mode == "unconnected") ? .unmountedDir : .windowUnavailable
-                throw CastorError(
-                    code: code,
-                    message: conn.error ?? "连接项目文件夹失败",
-                    retryable: code != .unmountedDir
+            let mountedDir: String
+            if newTask.alreadyMounted {
+                mountedDir = resolvedMount
+                ensureRestored()
+            } else {
+                let conn = Self.connectFolderViaMenu(
+                    axApp,
+                    targetDir: absDir,
+                    preferredMountDir: resolvedMount,
+                    environment: env
                 )
+                ensureRestored()
+
+                guard conn.ok else {
+                    let code: CastorErrorCode = (conn.mode == "unconnected") ? .unmountedDir : .windowUnavailable
+                    throw CastorError(
+                        code: code,
+                        message: conn.error ?? "连接项目文件夹失败",
+                        retryable: code != .unmountedDir
+                    )
+                }
+                mountedDir = conn.mountDir
             }
 
             let finalModel = try Self.applyModelIfRequested(axApp, targetModel: targetModel)
@@ -645,7 +687,7 @@ public final actor GeminiAXDriver: AXDriving {
 
             return AXDispatchResult(
                 convId: newCid,
-                mountDir: conn.mountDir,
+                mountDir: mountedDir,
                 mode: "new_menu",
                 modelUsed: finalModel.isEmpty ? nil : finalModel,
                 backupSkipped: backupSkipped
@@ -674,6 +716,14 @@ public final actor GeminiAXDriver: AXDriving {
             try Self.requireTCC()
             let geminiPID = try Self.requireRunningGemini()
             let axApp = AXUIElementCreateApplication(geminiPID)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(
+                geminiPID: geminiPID,
+                axApp: axApp,
+                mw: AXPrimitives.getMainWindow(axApp)
+            )
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
+            }
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏，无法续跑")
@@ -832,6 +882,10 @@ public final actor GeminiAXDriver: AXDriving {
             let geminiPID = try Self.ensureGeminiRunning()
             let axApp = AXUIElementCreateApplication(geminiPID)
             let mw = try Self.ensureMainWindow(axApp, geminiPID: geminiPID)
+            let prepareSnapshot = AXPrimitives.captureDesktopSnapshot(geminiPID: geminiPID, axApp: axApp, mw: mw)
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: prepareSnapshot, geminiPID: geminiPID, axApp: axApp)
+            }
             AXPrimitives.dismissStaleDialogs(axApp)
 
             let beforeIds = Set(AXPrimitives.listSidebarConversations(mw).map { $0.id })
@@ -845,7 +899,13 @@ public final actor GeminiAXDriver: AXDriving {
             }
             defer { ensureRestored() }
 
-            guard Self.startNewTask(axApp, mw) else {
+            let newTask = Self.startNewTask(
+                axApp,
+                mw,
+                expectedMountCanonical: bestRoot,
+                authorizedFolders: connected
+            )
+            guard newTask.ok else {
                 ensureRestored()
                 throw CastorError(
                     code: .windowUnavailable,
@@ -854,21 +914,25 @@ public final actor GeminiAXDriver: AXDriving {
                 )
             }
 
-            let conn = Self.connectFolderViaMenu(
-                axApp,
-                targetDir: bestRoot,
-                preferredMountDir: bestRoot,
-                environment: env
-            )
-            ensureRestored()
-
-            guard conn.ok else {
-                let code: CastorErrorCode = (conn.mode == "unconnected") ? .unmountedDir : .windowUnavailable
-                throw CastorError(
-                    code: code,
-                    message: conn.error ?? "挂载父目录失败",
-                    retryable: code != .unmountedDir
+            if newTask.alreadyMounted {
+                ensureRestored()
+            } else {
+                let conn = Self.connectFolderViaMenu(
+                    axApp,
+                    targetDir: bestRoot,
+                    preferredMountDir: bestRoot,
+                    environment: env
                 )
+                ensureRestored()
+
+                guard conn.ok else {
+                    let code: CastorErrorCode = (conn.mode == "unconnected") ? .unmountedDir : .windowUnavailable
+                    throw CastorError(
+                        code: code,
+                        message: conn.error ?? "挂载父目录失败",
+                        retryable: code != .unmountedDir
+                    )
+                }
             }
 
             let initPrompt = "[castor-pool] 初始化后台复用会话槽位（mount=\(bestRoot)），请只回复 OK，不要修改任何文件。"
@@ -1090,6 +1154,11 @@ public final actor GeminiAXDriver: AXDriving {
         }
 
         let wasHidden = SystemWatchdog.isGeminiHidden(pid: geminiPID, axApp: axApp)
+        var snapshot = AXPrimitives.captureDesktopSnapshot(geminiPID: geminiPID, axApp: axApp, mw: nil)
+        snapshot.geminiPrevState = wasHidden ? "hidden" : "minimized"
+        defer {
+            AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
+        }
         var created = false
         if let mb = AXPrimitives.asAXUIElement(AXPrimitives.axAttr(axApp, kAXMenuBarAttribute)) {
             let openTitles = Set(["打开应用", "Open App", "Open Gemini"])
@@ -1154,6 +1223,7 @@ public final actor GeminiAXDriver: AXDriving {
         mountCanonical: String,
         preferredConvIds: [String],
         excludedConvIds: Set<String>,
+        maxUnregisteredScan: Int = AXTuning.maxReuseScanCandidates,
         environment: [String: String]
     ) -> ReuseSelectionOutcome {
         guard AXPrimitives.ensureSidebarVisible(axApp),
@@ -1202,7 +1272,7 @@ public final actor GeminiAXDriver: AXDriving {
             orderedCandidates.append((it, false))
             seen.insert(it.id)
             extraCount += 1
-            if extraCount >= AXTuning.maxReuseScanCandidates { break }
+            if extraCount >= maxUnregisteredScan { break }
         }
 
         func trySelectAndVerifyCandidate(
@@ -1216,29 +1286,34 @@ public final actor GeminiAXDriver: AXDriving {
                 if registered { preferredBusy += 1 }
                 return false
             }
-            let pressErr = AXPrimitives.axPress(btnNow)
-            if pressErr != .success {
-                let alreadySelected = AXPrimitives.isSidebarConversationAlreadySelected(
-                    btnNow,
-                    convId: candId,
-                    window: wNow,
-                    mountCanonical: mountCanonical,
-                    allConnected: allConnected
-                )
-                if !alreadySelected { return false }
-            }
-
-            let settled = AXPrimitives.waitUntil(timeoutSec: AXTuning.convSwitchTimeoutSec, intervalMs: 60) {
-                guard let w2 = AXPrimitives.getMainWindow(axApp),
-                      AXPrimitives.findComposerTextArea(w2) != nil else { return false }
-                if let curBtn = AXPrimitives.findSidebarConversationById(w2, convId: candId) {
-                    let st = AXPrimitives.isElementOrRowSelected(curBtn.element)
-                    return st.btnSelected || st.btnValueSelected || st.parentRowSelected
+            let preSel = AXPrimitives.isElementOrRowSelected(btnNow)
+            let alreadyMountedHere = (preSel.btnSelected || preSel.btnValueSelected || preSel.parentRowSelected) &&
+                AXPrimitives.findComposerTextArea(wNow) != nil
+            if !alreadyMountedHere {
+                let pressErr = AXPrimitives.axPress(btnNow)
+                if pressErr != .success {
+                    let alreadySelected = AXPrimitives.isSidebarConversationAlreadySelected(
+                        btnNow,
+                        convId: candId,
+                        window: wNow,
+                        mountCanonical: mountCanonical,
+                        allConnected: allConnected
+                    )
+                    if !alreadySelected { return false }
                 }
-                return false
+
+                let settled = AXPrimitives.waitUntil(timeoutSec: AXTuning.convSwitchTimeoutSec, intervalMs: 60) {
+                    guard let w2 = AXPrimitives.getMainWindow(axApp),
+                          AXPrimitives.findComposerTextArea(w2) != nil else { return false }
+                    if let curBtn = AXPrimitives.findSidebarConversationById(w2, convId: candId) {
+                        let st = AXPrimitives.isElementOrRowSelected(curBtn.element)
+                        return st.btnSelected || st.btnValueSelected || st.parentRowSelected
+                    }
+                    return false
+                }
+                if !settled { return false }
+                usleep(120_000)
             }
-            if !settled { return false }
-            usleep(120_000)
 
             guard let wCheck = AXPrimitives.getMainWindow(axApp) else { return false }
             if !AXPrimitives.isConversationIdleAndReady(wCheck) {
@@ -1313,7 +1388,17 @@ public final actor GeminiAXDriver: AXDriving {
         )
     }
 
-    private static func startNewTask(_ axApp: AXUIElement, _ mw: AXUIElement) -> Bool {
+    private struct NewTaskOutcome {
+        var ok: Bool
+        var alreadyMounted: Bool
+    }
+
+    private static func startNewTask(
+        _ axApp: AXUIElement,
+        _ mw: AXUIElement,
+        expectedMountCanonical: String? = nil,
+        authorizedFolders: [String] = []
+    ) -> NewTaskOutcome {
         var triggered = false
         if let mb = AXPrimitives.asAXUIElement(AXPrimitives.axAttr(axApp, kAXMenuBarAttribute)) {
             let titles = Set(["发起新对话", "New Chat", "New chat"])
@@ -1332,7 +1417,7 @@ public final actor GeminiAXDriver: AXDriving {
                 if AXPrimitives.axPress(btn) == .success { triggered = true }
             }
         }
-        if !triggered { return false }
+        if !triggered { return NewTaskOutcome(ok: false, alreadyMounted: false) }
 
         let ready = AXPrimitives.waitUntil(timeoutSec: AXTuning.windowAppearTimeoutSec, intervalMs: 80) {
             guard let curWin = AXPrimitives.getMainWindow(axApp) else { return false }
@@ -1341,9 +1426,11 @@ public final actor GeminiAXDriver: AXDriving {
                        AXPrimitives.axString($0, "AXIdentifier") == "chat-input-mode-assign"
                    }) != nil
         }
-        if !ready { return false }
+        if !ready { return NewTaskOutcome(ok: false, alreadyMounted: false) }
 
-        guard let curWin = AXPrimitives.getMainWindow(axApp) else { return false }
+        guard let curWin = AXPrimitives.getMainWindow(axApp) else {
+            return NewTaskOutcome(ok: false, alreadyMounted: false)
+        }
         if !AXPrimitives.isInTaskMode(curWin) {
             if let taskBtn = AXPrimitives.axFindInContent(curWin, maxDepth: 15, pred: {
                 AXPrimitives.axString($0, "AXIdentifier") == "chat-input-mode-assign"
@@ -1360,23 +1447,38 @@ public final actor GeminiAXDriver: AXDriving {
                 guard let w = AXPrimitives.getMainWindow(axApp) else { return false }
                 return AXPrimitives.isInTaskMode(w)
             }
-            if !switched { return false }
+            if !switched { return NewTaskOutcome(ok: false, alreadyMounted: false) }
         }
 
-        if let w = AXPrimitives.getMainWindow(axApp),
-           let rmBtn = AXPrimitives.axFindInContent(w, maxDepth: 15, pred: { el in
-               guard AXPrimitives.axString(el, kAXRoleAttribute) == "AXButton" else { return false }
-               let h = AXPrimitives.axString(el, kAXHelpAttribute)
-               let d = AXPrimitives.axString(el, kAXDescriptionAttribute)
-               return h == "移除此选择" || h == "Remove this selection" || (d == "移除" && h.contains("选择"))
-           }) {
-            AXPrimitives.axPress(rmBtn)
-            _ = AXPrimitives.waitUntil(timeoutSec: 2.0, intervalMs: 60) {
-                guard let w2 = AXPrimitives.getMainWindow(axApp) else { return false }
-                return AXPrimitives.findFolderButton(w2) != nil
+        _ = AXPrimitives.waitUntil(timeoutSec: AXTuning.taskFolderChipSettleSec, intervalMs: 50) {
+            guard let w2 = AXPrimitives.getMainWindow(axApp) else { return false }
+            return AXPrimitives.hasRemoveFolderButton(w2) || AXPrimitives.findFolderButton(w2) != nil
+        }
+
+        if let w = AXPrimitives.getMainWindow(axApp) {
+            if let expectedMount = expectedMountCanonical,
+               AccountBookmarks.canKeepPreattachedFolderChip(
+                   expectedMountCanonical: expectedMount,
+                   authorizedFolders: authorizedFolders
+               ),
+               AXPrimitives.hasExactFolderChip(w, expectedName: URL(fileURLWithPath: expectedMount).lastPathComponent) {
+                return NewTaskOutcome(ok: true, alreadyMounted: true)
+            }
+
+            if let rmBtn = AXPrimitives.axFindInContent(w, maxDepth: 15, pred: { el in
+                guard AXPrimitives.axString(el, kAXRoleAttribute) == "AXButton" else { return false }
+                let h = AXPrimitives.axString(el, kAXHelpAttribute)
+                let d = AXPrimitives.axString(el, kAXDescriptionAttribute)
+                return h == "移除此选择" || h == "Remove this selection" || (d == "移除" && h.contains("选择"))
+            }) {
+                AXPrimitives.axPress(rmBtn)
+                _ = AXPrimitives.waitUntil(timeoutSec: 2.0, intervalMs: 60) {
+                    guard let w2 = AXPrimitives.getMainWindow(axApp) else { return false }
+                    return AXPrimitives.findFolderButton(w2) != nil
+                }
             }
         }
-        return true
+        return NewTaskOutcome(ok: true, alreadyMounted: false)
     }
 
     private struct FolderConnectOutcome {
@@ -1748,6 +1850,15 @@ public final actor GeminiAXDriver: AXDriving {
                 retryable: true,
                 details: ["skipped_hidden": "true"]
             )
+        }
+
+        let snapshot = AXPrimitives.captureDesktopSnapshot(
+            geminiPID: geminiPID,
+            axApp: axApp,
+            mw: AXPrimitives.getMainWindow(axApp)
+        )
+        defer {
+            AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
         }
 
         guard AXPrimitives.ensureSidebarVisible(axApp),

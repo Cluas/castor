@@ -121,6 +121,30 @@ struct AXPrimitivesTests {
         )
     }
 
+    @Test("Gemini frontmost app detector matches bundle ID or PID")
+    func geminiFrontmostDetector() {
+        #expect(AXPrimitives.isGeminiFrontmostApp(
+            frontmostBundleID: GeminiConstants.bundleID,
+            frontmostPID: 999,
+            geminiPID: 123
+        ))
+        #expect(AXPrimitives.isGeminiFrontmostApp(
+            frontmostBundleID: nil,
+            frontmostPID: 123,
+            geminiPID: 123
+        ))
+        #expect(!AXPrimitives.isGeminiFrontmostApp(
+            frontmostBundleID: "com.apple.Terminal",
+            frontmostPID: 456,
+            geminiPID: 123
+        ))
+        #expect(!AXPrimitives.isGeminiFrontmostApp(
+            frontmostBundleID: nil,
+            frontmostPID: nil,
+            geminiPID: 123
+        ))
+    }
+
     @Test("Model parsing, sidebar status, and conversation body mount disambiguation")
     func miscPureMatchers() {
         #expect(AXPrimitives.parseModelName(candidates: ["Pro，选择模型"]) == "Pro")
