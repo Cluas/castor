@@ -27,8 +27,10 @@ Grant macOS Accessibility once to Castor. Every task runs quietly in the backgro
 Using `/Applications/Gemini.app` (Task mode) from terminals or AI coding editors normally hits three walls: every terminal/IDE wants its own macOS Accessibility permission, multiline prompts break fragile UI pasting, and automation pops Gemini in front of your active window. Castor puts all of that behind one native app and background daemon:
 
 - **Single Accessibility boundary**: Only `/Applications/Castor.app` touches macOS Accessibility. Your terminals, Antigravity, Claude Code, Codex CLI, and Cursor stay unprivileged.
-- **Zero-popup background execution**: Tasks dispatch into pre-connected Gemini folders in the background without stealing focus or interrupting your flow.
-- **Bilingual Console, Menu Bar & Auto-Updater**: Full **English / 简体中文** localization (follows macOS system language with instant switching in Console, Onboarding, Menu Bar, and `--lang`), formatted Markdown reports, live **Model Picker**, mid-flight **Guide** / **Follow-up**, one-click collapse (`⌘M` / `⌘W`) to a monochrome Menu Bar icon, and built-in GitHub Releases auto-update checking with SHA-256 verified atomic swaps.
+- **Zero-popup background execution & reactive events**: Tasks dispatch into pre-connected Gemini folders quietly in the background without stealing focus — with instant completion & confirmation push events (`castor wait`, `/events` SSE) instead of blind polling.
+- **Multi-Account Smart Routing & Auto-Failover**: Connect multiple Google accounts (e.g., work, personal, or Google Family Group accounts with separate Gemini.app quotas), sync real avatars locally, bind folders to accounts with longest-prefix rules, and automatically cool down and fail over on rate limits.
+- **LAN Streamable HTTP MCP Gateway**: Turn one Mac running Gemini into a private LAN worker with Bearer token auth, folder allowlists, and one-click Claude Code / Cursor / Codex client config snippets.
+- **Native macOS Console, 5 Themes & Auto-Updater**: Collapsible Magpie-style sidebar with expandable Settings tree, **Obsidian / Nordic / Warm Paper / Pine Mist / Twilight** palettes, Light/Dark modes, full **English / 简体中文** i18n, Markdown reports, live Model Picker, monochrome Menu Bar popover, and SHA-256 verified GitHub Releases auto-updates.
 - **Any editor via 3-Era MCP**: Connect Antigravity CLI, Claude Code, Codex CLI, and Cursor in one click — speaking `2024-11-05` MCP, `2025-11-25` MCP Tasks, and `2026-07-28` Stateless Discovery (`io.modelcontextprotocol/tasks`).
 
 It's for you if you want Gemini.app Task mode to act as a reliable background worker for yourself or your AI coding agents on macOS 15+.
@@ -96,6 +98,21 @@ Clients speak NDJSON over a user-private Unix socket (`0600`) to the single resi
 
 ## What it does
 
+### Multi-account routing, 5 native themes & LAN MCP gateway
+
+Gemini.app quotas are counted separately from Antigravity and per Google account — Castor turns all of your accounts into one smart pool with live Bezier routing topology, adaptive rate-limit failover, 5 calibrated UI themes, and optional LAN sharing.
+
+<table>
+<tr>
+<td width="50%">
+<img src="assets/screenshots/console-routing.png" alt="Smart Account Routing topology diagram linking project folders to multiple Google accounts with auto-route and auto-failover" />
+</td>
+<td width="50%">
+<img src="assets/screenshots/console-settings.png" alt="Expandable Settings menu in Obsidian theme showing 5 theme palettes, Light/Dark appearance, and live bilingual switching" />
+</td>
+</tr>
+</table>
+
 ### Tasks, Markdown reports & live Model Picker
 
 Stop squinting at raw logs or copying file paths out of chat bubbles. Castor renders task results with native headings, aligned tables, blockquotes, and fenced code blocks with one-click copy, while hiding internal protocol wiring behind clean status labels and step-by-step activity.
@@ -115,9 +132,11 @@ Stop squinting at raw logs or copying file paths out of chat bubbles. Castor ren
 | :--- | :--- |
 | **Formatted Markdown + Raw toggle** | Headings, inline code, pipe tables, blockquotes, and copyable code blocks — plus a `Formatted \| Raw` switch when you need the original source |
 | **Live Model Picker** | Queries your running Gemini.app model tiers (`models.list` with 5-minute cache) and falls back cleanly to preset tiers (`Pro`, `Thinking`, `Fast`) |
-| **Live Guide & Follow-up** | Steer a running task mid-flight (**Guide**) or continue in the same Gemini chat within its 15-minute reservation window (**Follow-up**) |
+| **Live Guide, Follow-up & Events** | Steer a running task mid-flight (**Guide**), continue in the same Gemini chat within its 15-minute reservation window (**Follow-up**), and receive push confirmation prompts & `castor wait` completion barriers |
+| **Multi-Account Smart Routing** | Sync local Gemini account names & avatars, bind folder prefixes to accounts, and fail over smoothly with configurable cooldown when an account hits quota |
+| **LAN MCP Gateway** | Expose Streamable HTTP MCP over your local network with Bearer token auth, default/allowed workspace scopes, and copyable client snippets |
 | **Session pool & Auto-GC** | Reuses mounted chats up to 15 turns, automatically prunes excess idle sessions beyond 2 per folder, or deletes immediately with **Auto-clean** (`--ephemeral`) |
-| **Bilingual i18n & Auto-Updater** | Follows your macOS language (English / 简体中文) with instant switching in Settings, Onboarding, Menu Bar, or `--lang`; checks GitHub Releases automatically with SHA-256 verification and atomic app replacement |
+| **5 Themes, i18n & Auto-Updater** | Switch **Obsidian, Nordic, Warm Paper, Pine Mist, and Twilight** across Light/Dark modes and **English / 简体中文**; checks GitHub Releases automatically with SHA-256 verification and atomic app replacement |
 | **Collapse to Menu Bar** | Red close (`⌘W`), yellow minimize (`⌘M`), or the sidebar button fades Castor cleanly into a monochrome template Menu Bar icon with live active task count |
 
 ### 2-step guided Accessibility & one-click editor wiring

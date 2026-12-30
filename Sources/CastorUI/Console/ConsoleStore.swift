@@ -4,6 +4,7 @@ import CastorAX
 import CastorMCP
 import CastorProtocol
 import Foundation
+import SwiftUI
 
 @MainActor
 public final class NewTaskDraft: ObservableObject {
@@ -11,6 +12,7 @@ public final class NewTaskDraft: ObservableObject {
     @Published public var briefText: String = ""
     @Published public var convTitle: String = ""
     @Published public var model: String = ""
+    @Published public var account: String = "auto"
     @Published public var timeoutMinutes: Int = 15
     @Published public var ephemeral: Bool = true
     @Published public var mountResolution: MountResolveResult?
@@ -25,22 +27,91 @@ public final class NewTaskDraft: ObservableObject {
 public final class ConsoleStore: ObservableObject {
     public enum ConsoleTab: String, CaseIterable, Sendable {
         case tasks
+        case routing
         case pool
         case integrations
+        case settings
 
         public var title: String {
             switch self {
             case .tasks: return L("Tasks", zh: "任务")
+            case .routing: return L("Routing", zh: "账号路由")
             case .pool: return L("Sessions", zh: "会话")
             case .integrations: return L("Integrations", zh: "系统集成")
+            case .settings: return L("Settings", zh: "设置")
+            }
+        }
+
+        public var toolbarLabel: String {
+            switch self {
+            case .tasks: return L("Tasks", zh: "任务")
+            case .routing: return L("Routing", zh: "账号路由")
+            case .pool: return L("Sessions", zh: "会话")
+            case .integrations: return L("Agents", zh: "客户端集成")
+            case .settings: return L("Settings", zh: "设置")
             }
         }
 
         public var iconName: String {
             switch self {
-            case .tasks: return "tray.full.fill"
-            case .pool: return "square.stack.3d.up.fill"
+            case .tasks: return "tray.full"
+            case .routing: return "arrow.triangle.branch"
+            case .pool: return "square.stack.3d.up"
             case .integrations: return "slider.horizontal.3"
+            case .settings: return "gearshape"
+            }
+        }
+    }
+
+    public enum PrefsTab: String, CaseIterable, Sendable {
+        case general
+        case permissions
+        case lan
+        case updates
+
+        public static func parse(_ raw: String) -> PrefsTab? {
+            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "general":
+                return .general
+            case "permissions", "folders", "trust", "security":
+                return .permissions
+            case "lan", "network", "sharing":
+                return .lan
+            case "updates", "about":
+                return .updates
+            default:
+                return nil
+            }
+        }
+
+        public var title: String {
+            switch self {
+            case .general: return L("General", zh: "常规")
+            case .permissions: return L("Permissions", zh: "权限与安全")
+            case .lan: return L("Network & Sharing", zh: "网络与共享")
+            case .updates: return L("About", zh: "关于与更新")
+            }
+        }
+
+        public var subtitle: String {
+            switch self {
+            case .general:
+                return L("Appearance, theme palette, language & background service", zh: "外观主题、界面语言与后台守护服务")
+            case .permissions:
+                return L("Accessibility access, Gemini desktop & trusted workspaces", zh: "辅助功能权限、Gemini 桌面端与受信任工作目录")
+            case .lan:
+                return L("LAN HTTP MCP gateway, access token & shared workspaces", zh: "局域网 HTTP MCP 网关、访问令牌与共享目录")
+            case .updates:
+                return L("Version info, automatic updates & upgrade channels", zh: "版本信息、自动更新与安装渠道")
+            }
+        }
+
+        public var iconName: String {
+            switch self {
+            case .general: return "gearshape"
+            case .permissions: return "checkmark.shield"
+            case .lan: return "network"
+            case .updates: return "info.circle"
             }
         }
     }
@@ -61,6 +132,7 @@ public final class ConsoleStore: ObservableObject {
 
     public enum TaskFilter: String, CaseIterable, Sendable {
         case all
+        case attention
         case active
         case done
         case issues
@@ -68,6 +140,7 @@ public final class ConsoleStore: ObservableObject {
         public var label: String {
             switch self {
             case .all: return L("All", zh: "全部")
+            case .attention: return L("Needs Attention", zh: "待确认")
             case .active: return L("Active", zh: "进行中")
             case .done: return L("Done", zh: "已完成")
             case .issues: return L("Issues", zh: "异常")
@@ -84,7 +157,13 @@ public final class ConsoleStore: ObservableObject {
     public static let fallbackModelOptions: [String] = ["Pro", "Thinking", "Fast"]
 
     @Published public var selectedTab: ConsoleTab
+    @Published public var selectedPrefsTab: PrefsTab = .general
+    @Published public var settingsExpanded: Bool = false
+    @Published public var sidebarCollapsed: Bool = false
     @Published public var hoveredTab: ConsoleTab? = nil
+    @Published public var hoveredPrefsTab: PrefsTab? = nil
+    @Published public var hoveredThemePreset: AppThemePreset? = nil
+    @Published public var settingsGearSpinCount: Int = 0
     @Published public var isBriefExpanded: Bool = false
     @Published public var showRawOutput: Bool = false
     @Published public var showTechnicalTimeline: Bool = false
@@ -96,6 +175,8 @@ public final class ConsoleStore: ObservableObject {
     @Published public var selectedTaskId: String?
     @Published public var selectedDetailTab: DetailTab = .output
     @Published public var showNewTaskSheet: Bool = false
+    @Published public var isComposingNewTask: Bool = false
+    @Published public var showActivityDrawer: Bool = false
     @Published public var composerText: String = ""
     @Published public var isSendingComposer: Bool = false
     @Published public var copiedTextFeedback: String?
@@ -106,14 +187,30 @@ public final class ConsoleStore: ObservableObject {
     @Published public var toastIsError: Bool = false
     @Published public var languagePreference: AppLanguagePreference = CastorLocalization.preference
     @Published public var appLanguage: AppLanguage = CastorLocalization.language
+    @Published public var appearancePreference: AppAppearancePreference = CastorTheme.appearancePreference
+    @Published public var themePreset: AppThemePreset = CastorTheme.themePreset
+    @Published public var themeRevision: Int = 0
 
     // Live daemon / tasks / pool state
     @Published public var daemonConnected: Bool = false
     @Published public var daemonHealth: DaemonHealthResult?
-    @Published public var localTCCTrusted: Bool = AXIsProcessTrusted()
+    @Published public var localTCCTrusted: Bool = AXPrimitives.checkAccessibilityTrustedForGemini()
     @Published public var tasks: [TaskRecord] = []
     @Published public var selectedTaskDetail: TaskDetailResult?
     @Published public var poolStatus: PoolStatusResult?
+    @Published public var accountsList: AccountsListResult?
+    @Published public var localDetectedAliases: [String] = []
+    @Published public var showAllAccountsTasks: Bool = false
+    @Published public var showAccountPopover: Bool = false
+    @Published public var showCommandPalette: Bool = false
+    @Published public var commandPaletteQuery: String = ""
+    @Published public var isSwitchingAccount: Bool = false
+    @Published public var pendingSwitchPromptAlias: String? = nil
+    @Published public var isUpdatingAccountsConfig: Bool = false
+    @Published public var editingAccountAlias: String? = nil
+    @Published public var accountNicknameDrafts: [String: String] = [:]
+    @Published public var newRoutePattern: String = ""
+    @Published public var newRouteAccount: String = ""
     @Published public var isRefreshing: Bool = false
     @Published public var isManagingDaemon: Bool = false
 
@@ -121,6 +218,8 @@ public final class ConsoleStore: ObservableObject {
     @Published public var prepareDir: String = ""
     @Published public var prepareCount: Int = 1
     @Published public var isPreparingSlot: Bool = false
+    @Published public var showPreparePopover: Bool = false
+    @Published public var showCleanPolicyPopover: Bool = false
     @Published public var pruneKeepPerMount: Int = 2
     @Published public var prunePreview: PoolPruneResult?
     @Published public var isPruning: Bool = false
@@ -132,6 +231,11 @@ public final class ConsoleStore: ObservableObject {
     @Published public var lanShowToken: Bool = false
     @Published public var lanSnippetFormat: LANSnippetFormat = .mcpJSON
 
+    // Confirmation relay & trusted folders state
+    @Published public var folderApprovals: [FolderApprovalRule] = []
+    @Published public var isRespondingConfirmation: Bool = false
+    @Published public var isUpdatingApprovals: Bool = false
+
     public let newTaskDraft = NewTaskDraft()
     public let onboardingViewModel: OnboardingViewModel
     public let updater: CastorUpdater
@@ -139,7 +243,39 @@ public final class ConsoleStore: ObservableObject {
 
     public var onStatusSummaryChanged: ((_ activeCount: Int, _ daemonOnline: Bool, _ tccTrusted: Bool) -> Void)?
     public var onOpenOnboardingRequested: (() -> Void)?
+    public var onOpenSettingsRequested: ((PrefsTab?) -> Void)?
     public var onHideToMenuBarRequested: (() -> Void)?
+
+    private func animate(_ animation: Animation, _ body: () -> Void) {
+        if isSnapshot {
+            body()
+        } else {
+            withAnimation(animation, body)
+        }
+    }
+
+    public func toggleSidebar() {
+        animate(ConsoleMotion.sidebar) {
+            sidebarCollapsed.toggle()
+        }
+    }
+
+    public func selectPrefsTab(_ tab: PrefsTab) {
+        animate(ConsoleMotion.navGlide) {
+            selectedPrefsTab = tab
+        }
+    }
+
+    public func openSettings(_ tab: PrefsTab = .general) {
+        animate(ConsoleMotion.navSubOpen) {
+            selectedPrefsTab = tab
+            sidebarCollapsed = false
+            selectedTab = .settings
+            settingsExpanded = true
+            settingsGearSpinCount &+= 1
+        }
+        onOpenSettingsRequested?(tab)
+    }
 
     private var refreshTimer: Timer?
     private var currentPollingIntervalSec: TimeInterval = 0
@@ -149,6 +285,7 @@ public final class ConsoleStore: ObservableObject {
     private var toastClearTask: Task<Void, Never>?
     private var copyClearTask: Task<Void, Never>?
     private var languageObserver: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
     private var isStarted = false
     private var lastSystemStateRefreshAt: Date = .distantPast
     public private(set) var isConsoleVisible: Bool = true
@@ -159,7 +296,9 @@ public final class ConsoleStore: ObservableObject {
         isSnapshot: Bool = false
     ) {
         self.selectedTab = initialTab
-        self.showNewTaskSheet = openNewTask
+        self.settingsExpanded = (initialTab == .settings)
+        self.showNewTaskSheet = false
+        self.isComposingNewTask = openNewTask
         self.isSnapshot = isSnapshot
         self.onboardingViewModel = OnboardingViewModel(initialStep: 1, isSnapshot: isSnapshot)
         self.updater = CastorUpdater(isSnapshot: isSnapshot)
@@ -175,11 +314,21 @@ public final class ConsoleStore: ObservableObject {
 
     public var filteredTasks: [TaskRecord] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hasMultipleAccounts = (accountsList?.accounts.count ?? 0) > 1
+        let activeAlias = activeAccountAlias
+
         return tasks.filter { task in
+            if hasMultipleAccounts, !showAllAccountsTasks, let activeAlias {
+                if !task.accountAlias.isEmpty, task.accountAlias != activeAlias {
+                    return false
+                }
+            }
             let matchesFilter: Bool = {
                 switch taskFilter {
                 case .all:
                     return true
+                case .attention:
+                    return task.phase == .needsAttention
                 case .active:
                     return !task.phase.isTerminal
                 case .done:
@@ -205,6 +354,10 @@ public final class ConsoleStore: ObservableObject {
         tasks.filter { !$0.phase.isTerminal }.count
     }
 
+    public var attentionTaskCount: Int {
+        tasks.filter { $0.phase == .needsAttention }.count
+    }
+
     public var selectedTaskRecord: TaskRecord? {
         if let detail = selectedTaskDetail, detail.task.taskId == selectedTaskId {
             return detail.task
@@ -225,19 +378,59 @@ public final class ConsoleStore: ObservableObject {
         return (daemonHealth?.tccTrusted ?? false) || localTCCTrusted
     }
 
-    public var profileDisplayName: String {
-        let _ = appLanguage
-        let alias = daemonHealth?.activeUserAlias ?? onboardingViewModel.activeUserAlias
-        guard let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty else {
-            return L("Not signed in", zh: "未登录")
+    public var activeAccountAlias: String? {
+        accountsList?.activeAlias ?? daemonHealth?.activeUserAlias ?? onboardingViewModel.activeUserAlias
+    }
+
+    public var activeAccountInfo: AccountInfo? {
+        guard let accounts = accountsList?.accounts, !accounts.isEmpty else { return nil }
+        return accounts.first(where: { $0.isActive })
+            ?? accounts.first(where: { $0.alias == activeAccountAlias })
+    }
+
+    public func displayName(for alias: String) -> String {
+        if let acct = accountsList?.accounts.first(where: { $0.alias == alias }) {
+            let trimmed = acct.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if let email = acct.email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+                return email
+            }
         }
-        if alias.lowercased().hasPrefix("user") {
-            let suffix = String(alias.dropFirst(4))
+        return Self.fallbackAccountLabel(for: alias)
+    }
+
+    private static func fallbackAccountLabel(for alias: String) -> String {
+        let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("user") {
+            let suffix = String(trimmed.dropFirst(4))
             if !suffix.isEmpty, Int(suffix) != nil {
                 return L("Account \(suffix)", zh: "账号 \(suffix)")
             }
         }
-        return alias.contains("@") ? alias : L("Signed in", zh: "已登录")
+        return trimmed.contains("@") ? trimmed : (trimmed.isEmpty ? L("Account", zh: "账号") : trimmed)
+    }
+
+    public func matchedAccountRoute(for dir: String) -> AccountRouteRule? {
+        let trimmed = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let routes = accountsList?.routes, !routes.isEmpty else { return nil }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        let canonical = CastorPaths.canonicalPath(expanded)
+        return AccountsConfigStore.matchRoute(forDir: canonical, routes: routes)
+    }
+
+    public var profileDisplayName: String {
+        let _ = appLanguage
+        if let nick = activeAccountInfo?.nickname.trimmingCharacters(in: .whitespacesAndNewlines), !nick.isEmpty {
+            return nick
+        }
+        if let nick = daemonHealth?.activeUserNickname?.trimmingCharacters(in: .whitespacesAndNewlines), !nick.isEmpty {
+            return nick
+        }
+        let alias = activeAccountAlias
+        guard let alias = alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty else {
+            return L("Not signed in", zh: "未登录")
+        }
+        return Self.fallbackAccountLabel(for: alias)
     }
 
     // MARK: - Lifecycle & Live Event Stream
@@ -266,6 +459,18 @@ public final class ConsoleStore: ObservableObject {
             }
         }
 
+        if themeObserver == nil {
+            themeObserver = NotificationCenter.default.addObserver(
+                forName: CastorTheme.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncTheme()
+                }
+            }
+        }
+
         updater.start()
 
         Task { @MainActor [weak self] in
@@ -280,6 +485,10 @@ public final class ConsoleStore: ObservableObject {
         if let obs = languageObserver {
             NotificationCenter.default.removeObserver(obs)
             languageObserver = nil
+        }
+        if let obs = themeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            themeObserver = nil
         }
         refreshTimer?.invalidate()
         refreshTimer = nil
@@ -338,6 +547,40 @@ public final class ConsoleStore: ObservableObject {
         syncLanguage()
     }
 
+    public func syncTheme() {
+        animate(ConsoleMotion.theme) {
+            appearancePreference = CastorTheme.appearancePreference
+            themePreset = CastorTheme.themePreset
+            themeRevision &+= 1
+        }
+        CastorTheme.applyToApplication()
+    }
+
+    public func setAppearancePreference(_ preference: AppAppearancePreference) {
+        CastorTheme.setAppearancePreference(preference)
+        syncTheme()
+    }
+
+    public func setThemePreset(_ preset: AppThemePreset) {
+        CastorTheme.setThemePreset(preset)
+        syncTheme()
+    }
+
+    public func toggleLightDarkAppearance() {
+        let next: AppAppearancePreference = {
+            switch appearancePreference {
+            case .dark:
+                return .light
+            case .light:
+                return .dark
+            case .system:
+                let isDarkNow = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                return isDarkNow ? .light : .dark
+            }
+        }()
+        setAppearancePreference(next)
+    }
+
     private nonisolated static func runSubscriptionLoop(store: ConsoleStore?) async {
         var backoffNs: UInt64 = 1_000_000_000
         while !Task.isCancelled {
@@ -375,10 +618,16 @@ public final class ConsoleStore: ObservableObject {
             existing.idleSlotCount != incoming.idleSlotCount ||
             existing.connectedFolders != incoming.connectedFolders ||
             existing.activeUserAlias != incoming.activeUserAlias ||
+            existing.activeUserNickname != incoming.activeUserNickname ||
+            existing.accountCount != incoming.accountCount ||
+            existing.pendingAccountSwitch != incoming.pendingAccountSwitch ||
             existing.geminiInstalled != incoming.geminiInstalled ||
             existing.geminiRunning != incoming.geminiRunning ||
             existing.displayAsleep != incoming.displayAsleep ||
-            existing.screenLocked != incoming.screenLocked {
+            existing.screenLocked != incoming.screenLocked ||
+            existing.passwordRequired != incoming.passwordRequired ||
+            existing.keybagLockState != incoming.keybagLockState ||
+            existing.screenSaverRunning != incoming.screenSaverRunning {
             return true
         }
         if isConsoleVisible && selectedTab == .integrations && abs(existing.uptimeSec - incoming.uptimeSec) >= 1.0 {
@@ -397,15 +646,16 @@ public final class ConsoleStore: ObservableObject {
         let socketURL = CastorPaths.socketPath()
 
         if !isConsoleVisible && quiet {
-            let health: DaemonHealthResult? = await Task.detached(priority: .utility) {
+            let (health, trustedNow): (DaemonHealthResult?, Bool) = await Task.detached(priority: .utility) {
                 let client = UnixSocketClient(socketURL: socketURL)
-                return try? await client.callTyped(
+                let h: DaemonHealthResult? = try? await client.callTyped(
                     method: "daemon.health",
                     timeoutSec: 2.0
                 )
+                let trusted = AXPrimitives.checkAccessibilityTrustedForGemini()
+                return (h, trusted)
             }.value
 
-            let trustedNow = AXIsProcessTrusted()
             if localTCCTrusted != trustedNow {
                 localTCCTrusted = trustedNow
             }
@@ -421,6 +671,7 @@ public final class ConsoleStore: ObservableObject {
 
         let currentSelectedId = selectedTaskId
         let shouldFetchLAN = (!quiet || selectedTab == .integrations || lanStatus == nil)
+        let shouldFetchApprovals = (!quiet || selectedTab == .integrations)
 
         let snapshot = await Task.detached(priority: .userInitiated) {
             let client = UnixSocketClient(socketURL: socketURL)
@@ -437,14 +688,23 @@ public final class ConsoleStore: ObservableObject {
                 method: "pool.status",
                 timeoutSec: 3.0
             )
+            async let accountsReq: AccountsListResult? = try? client.callTyped(
+                method: "account.list",
+                timeoutSec: 2.0
+            )
             async let lanReq: LANStatusResult? = shouldFetchLAN
                 ? (try? client.callTyped(method: "lan.status", timeoutSec: 2.0))
+                : nil
+            async let approvalsReq: ApprovalsListResult? = shouldFetchApprovals
+                ? (try? client.callTyped(method: "approvals.list", timeoutSec: 2.0))
                 : nil
 
             let health = await healthReq
             let list = await tasksReq
             let pool = await poolReq
+            let accounts = await accountsReq
             let lan = await lanReq
+            let approvals = await approvalsReq
 
             var detail: TaskDetailResult?
             if let currentSelectedId {
@@ -454,16 +714,18 @@ public final class ConsoleStore: ObservableObject {
                     timeoutSec: 3.0
                 )
             }
-            return (health, list, pool, detail, lan)
+            let trusted = AXPrimitives.checkAccessibilityTrustedForGemini()
+            let localAliases: [String] = accounts == nil ? AccountBookmarks.resolveStoredUserAliases() : []
+            return (health, list, pool, detail, lan, approvals, accounts, trusted, localAliases)
         }.value
 
-        let trustedNow = AXIsProcessTrusted()
+        let trustedNow = snapshot.7
         if localTCCTrusted != trustedNow {
             localTCCTrusted = trustedNow
         }
 
         let now = Date()
-        if !quiet || selectedTab == .integrations || now.timeIntervalSince(lastSystemStateRefreshAt) >= 30.0 {
+        if !quiet || now.timeIntervalSince(lastSystemStateRefreshAt) >= 30.0 {
             lastSystemStateRefreshAt = now
             onboardingViewModel.refreshSystemStateAsync()
         }
@@ -488,8 +750,31 @@ public final class ConsoleStore: ObservableObject {
             poolStatus = pool
         }
 
+        if let accounts = snapshot.6 {
+            if accountsList != accounts {
+                accountsList = accounts
+            }
+            if let active = accounts.activeAlias {
+                onboardingViewModel.activeUserAlias = active
+            }
+            if !localDetectedAliases.isEmpty {
+                localDetectedAliases = []
+            }
+        } else {
+            if accountsList != nil {
+                accountsList = nil
+            }
+            if localDetectedAliases != snapshot.8 {
+                localDetectedAliases = snapshot.8
+            }
+        }
+
         if let lan = snapshot.4 {
             applyLANStatus(lan)
+        }
+
+        if let approvals = snapshot.5, folderApprovals != approvals.folders {
+            folderApprovals = approvals.folders
         }
 
         if let detail = snapshot.3, detail.task.taskId == selectedTaskId {
@@ -554,7 +839,19 @@ public final class ConsoleStore: ObservableObject {
     }
 
     public func selectTab(_ tab: ConsoleTab) {
-        selectedTab = tab
+        let targetExpanded = (tab == .settings)
+        let motion: Animation = {
+            if targetExpanded && !settingsExpanded { return ConsoleMotion.navSubOpen }
+            if !targetExpanded && settingsExpanded { return ConsoleMotion.navSubClose }
+            return ConsoleMotion.navGlide
+        }()
+        animate(motion) {
+            selectedTab = tab
+            settingsExpanded = targetExpanded
+            if tab == .settings {
+                settingsGearSpinCount &+= 1
+            }
+        }
         if !isSnapshot {
             Task { @MainActor [weak self] in
                 await self?.refreshAll(quiet: true)
@@ -562,13 +859,34 @@ public final class ConsoleStore: ObservableObject {
         }
     }
 
+    public func toggleOrOpenSettings() {
+        if selectedTab == .settings {
+            let willExpand = !settingsExpanded
+            animate(willExpand ? ConsoleMotion.navSubOpen : ConsoleMotion.navSubClose) {
+                settingsExpanded = willExpand
+                settingsGearSpinCount &+= 1
+            }
+            if !isSnapshot {
+                Task { @MainActor [weak self] in
+                    await self?.refreshAll(quiet: true)
+                }
+            }
+        } else {
+            selectTab(.settings)
+        }
+    }
+
     public func selectTask(_ taskId: String) {
-        if selectedTaskId != taskId {
-            selectedTaskId = taskId
-            composerText = ""
-            isBriefExpanded = false
-            showTechnicalTimeline = false
-            selectedTaskDetail = nil
+        animate(ConsoleMotion.page) {
+            isComposingNewTask = false
+            if selectedTaskId != taskId {
+                selectedTaskId = taskId
+                composerText = ""
+                isBriefExpanded = false
+                showTechnicalTimeline = false
+                showActivityDrawer = false
+                selectedTaskDetail = nil
+            }
         }
         Task { @MainActor [weak self] in
             await self?.refreshSelectedTaskDetail()
@@ -576,21 +894,29 @@ public final class ConsoleStore: ObservableObject {
     }
 
     public func jumpToTask(_ taskId: String) {
-        selectedTab = .tasks
-        taskFilter = .all
-        searchQuery = ""
+        animate(settingsExpanded ? ConsoleMotion.navSubClose : ConsoleMotion.navGlide) {
+            selectedTab = .tasks
+            settingsExpanded = false
+            taskFilter = .all
+            searchQuery = ""
+        }
         selectTask(taskId)
     }
 
     // MARK: - Task Dispatch & Interventions
 
     public func openNewTaskComposer() {
-        selectedTab = .tasks
         if newTaskDraft.dir.isEmpty, let first = availableConnectedFolders.first {
             newTaskDraft.dir = first
         }
         newTaskDraft.submitError = nil
-        showNewTaskSheet = true
+        animate(settingsExpanded ? ConsoleMotion.navSubClose : ConsoleMotion.page) {
+            selectedTab = .tasks
+            settingsExpanded = false
+            selectedTaskId = nil
+            isComposingNewTask = true
+            showNewTaskSheet = false
+        }
         resolveDraftMount()
         refreshAvailableModels(forceRefresh: false)
     }
@@ -713,6 +1039,7 @@ public final class ConsoleStore: ObservableObject {
 
         let title = newTaskDraft.convTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = newTaskDraft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let selectedAccount = newTaskDraft.account.trimmingCharacters(in: .whitespacesAndNewlines)
         let timeoutSec = Double(max(1, newTaskDraft.timeoutMinutes) * 60)
         let ephemeral = newTaskDraft.ephemeral
 
@@ -733,7 +1060,8 @@ public final class ConsoleStore: ObservableObject {
                             timeoutSec: timeoutSec,
                             convTitle: title.isEmpty ? nil : title,
                             allowFolderMenu: false,
-                            ephemeral: ephemeral
+                            ephemeral: ephemeral,
+                            account: (selectedAccount.isEmpty || selectedAccount == "auto") ? nil : selectedAccount
                         ),
                         timeoutSec: 15.0
                     )
@@ -744,6 +1072,8 @@ public final class ConsoleStore: ObservableObject {
                 self.newTaskDraft.briefText = ""
                 self.newTaskDraft.convTitle = ""
                 self.showNewTaskSheet = false
+                self.isComposingNewTask = false
+                self.showActivityDrawer = false
                 self.selectedTab = .tasks
                 self.taskFilter = .all
                 self.selectedTaskId = result.task.taskId
@@ -985,6 +1315,194 @@ public final class ConsoleStore: ObservableObject {
         }
     }
 
+    // MARK: - Multi-Account & Routing RPCs
+
+    public func refreshAccounts(syncLabels: Bool = false) async {
+        guard !isSnapshot else { return }
+        let socketURL = CastorPaths.socketPath()
+        let result: AccountsListResult? = await Task.detached(priority: .userInitiated) {
+            let client = UnixSocketClient(socketURL: socketURL)
+            return try? await client.callTyped(
+                method: "account.list",
+                params: syncLabels ? AccountListParams(syncLabels: true) : nil,
+                timeoutSec: syncLabels ? 8.0 : 3.0
+            )
+        }.value
+        if let result {
+            if accountsList != result {
+                accountsList = result
+            }
+            if let active = result.activeAlias {
+                onboardingViewModel.activeUserAlias = active
+            }
+            if syncLabels {
+                let countWithEmail = result.accounts.filter { ($0.email?.isEmpty == false) }.count
+                showToast(
+                    countWithEmail > 0
+                        ? L("Synced \(countWithEmail) account name(s) from Gemini", zh: "已从 Gemini 同步 \(countWithEmail) 个账号邮箱")
+                        : L("Refreshed accounts", zh: "已刷新账号列表")
+                )
+            }
+        }
+    }
+
+    public func requestAccountSwitch(
+        targetAlias: String,
+        waitForIdle: Bool = true,
+        reason: String? = "console_manual"
+    ) {
+        guard !isSnapshot, !isSwitchingAccount else { return }
+        isSwitchingAccount = true
+        pendingSwitchPromptAlias = nil
+        let socketURL = CastorPaths.socketPath()
+
+        Task { @MainActor [weak self] in
+            do {
+                let result: AccountSwitchResult = try await Task.detached(priority: .userInitiated) {
+                    let client = UnixSocketClient(socketURL: socketURL)
+                    return try await client.callTyped(
+                        method: "account.switch",
+                        params: AccountSwitchParams(
+                            account: targetAlias,
+                            waitForIdle: waitForIdle,
+                            reason: reason
+                        ),
+                        timeoutSec: 25.0
+                    )
+                }.value
+                guard let self else { return }
+                self.isSwitchingAccount = false
+                if result.switched {
+                    self.showAccountPopover = false
+                    self.showToast(L(
+                        "Switched to \(result.targetNickname)",
+                        zh: "已切换至 \(result.targetNickname)"
+                    ))
+                } else if result.queued {
+                    self.showAccountPopover = false
+                    self.showToast(L(
+                        "Queued switch to \(result.targetNickname) after active tasks finish",
+                        zh: "已加入排期：当前任务完成后自动切换至 \(result.targetNickname)"
+                    ))
+                } else {
+                    self.showToast(result.message, isError: true)
+                }
+                await self.refreshAll(quiet: true)
+            } catch {
+                guard let self else { return }
+                self.isSwitchingAccount = false
+                self.showToast(Self.describeError(error), isError: true)
+            }
+        }
+    }
+
+    public func cancelPendingAccountSwitch() {
+        guard !isSnapshot, !isSwitchingAccount else { return }
+        isSwitchingAccount = true
+        let socketURL = CastorPaths.socketPath()
+
+        Task { @MainActor [weak self] in
+            do {
+                let updated: AccountsListResult = try await Task.detached(priority: .userInitiated) {
+                    let client = UnixSocketClient(socketURL: socketURL)
+                    return try await client.callTyped(method: "account.cancelSwitch", timeoutSec: 10.0)
+                }.value
+                guard let self else { return }
+                self.isSwitchingAccount = false
+                self.accountsList = updated
+                self.showToast(L("Pending account switch cancelled", zh: "已取消待执行的账号切换"))
+            } catch {
+                guard let self else { return }
+                self.isSwitchingAccount = false
+                self.showToast(Self.describeError(error), isError: true)
+            }
+        }
+    }
+
+    public func saveAccountNickname(alias: String, nickname: String) {
+        updateAccountsConfig(
+            method: "account.setNickname",
+            params: AccountNicknameParams(alias: alias, nickname: nickname),
+            successToast: L("Updated account nickname", zh: "已更新账号别名")
+        )
+    }
+
+    public func updateAccountPolicy(
+        autoRouteSwitchEnabled: Bool? = nil,
+        adaptiveFailoverEnabled: Bool? = nil,
+        minSwitchCooldownSec: Double? = nil
+    ) {
+        updateAccountsConfig(
+            method: "account.setPolicy",
+            params: AccountPolicyParams(
+                autoRouteSwitchEnabled: autoRouteSwitchEnabled,
+                adaptiveFailoverEnabled: adaptiveFailoverEnabled,
+                minSwitchCooldownSec: minSwitchCooldownSec
+            ),
+            successToast: L("Updated account policy", zh: "已更新切换策略")
+        )
+    }
+
+    public func addAccountRoute(pattern: String, accountAlias: String) {
+        let trimmed = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showToast(L("Please select or enter a folder path", zh: "请选择或填写项目目录路径"), isError: true)
+            return
+        }
+        updateAccountsConfig(
+            method: "account.addRoute",
+            params: AccountRouteAddParams(pattern: trimmed, accountAlias: accountAlias),
+            successToast: L("Added folder route", zh: "已添加目录路由规则")
+        )
+    }
+
+    public func updateAccountRoute(id: String, accountAlias: String) {
+        updateAccountsConfig(
+            method: "account.updateRoute",
+            params: AccountRouteUpdateParams(id: id, accountAlias: accountAlias),
+            successToast: L("Updated folder route", zh: "已更新目录路由规则")
+        )
+    }
+
+    public func removeAccountRoute(id: String) {
+        updateAccountsConfig(
+            method: "account.removeRoute",
+            params: AccountRouteRemoveParams(id: id),
+            successToast: L("Removed folder route", zh: "已移除目录路由规则")
+        )
+    }
+
+    private func updateAccountsConfig<P: Encodable & Sendable>(
+        method: String,
+        params: P,
+        successToast: String
+    ) {
+        guard !isSnapshot, !isUpdatingAccountsConfig else { return }
+        isUpdatingAccountsConfig = true
+        let socketURL = CastorPaths.socketPath()
+
+        Task { @MainActor [weak self] in
+            do {
+                let updated: AccountsListResult = try await Task.detached(priority: .userInitiated) {
+                    let client = UnixSocketClient(socketURL: socketURL)
+                    return try await client.callTyped(
+                        method: method,
+                        params: params,
+                        timeoutSec: 10.0
+                    )
+                }.value
+                guard let self else { return }
+                self.isUpdatingAccountsConfig = false
+                self.accountsList = updated
+                self.showToast(successToast)
+            } catch {
+                guard let self else { return }
+                self.isUpdatingAccountsConfig = false
+                self.showToast(Self.describeError(error), isError: true)
+            }
+        }
+    }
+
     // MARK: - LAN Gateway Actions
 
     private func applyLANStatus(_ status: LANStatusResult) {
@@ -1142,6 +1660,132 @@ public final class ConsoleStore: ObservableObject {
         }
     }
 
+    // MARK: - Interactive Confirmation Relay & Trusted Folders
+
+    public func respondToSelectedConfirmation(choice: String) {
+        guard !isSnapshot,
+              let detail = selectedTaskDetail,
+              let pending = detail.pendingConfirmation else { return }
+        let taskId = detail.task.taskId
+        let confirmationId = pending.id
+        isRespondingConfirmation = true
+        let socketURL = CastorPaths.socketPath()
+
+        Task { @MainActor [weak self] in
+            do {
+                let res: TaskRespondResult = try await Task.detached(priority: .userInitiated) {
+                    let client = UnixSocketClient(socketURL: socketURL)
+                    return try await client.callTyped(
+                        method: "task.respond",
+                        params: TaskRespondParams(
+                            taskId: taskId,
+                            choice: choice,
+                            confirmationId: confirmationId,
+                            source: "console"
+                        ),
+                        timeoutSec: 30.0
+                    )
+                }.value
+                guard let self else { return }
+                self.isRespondingConfirmation = false
+                if res.answered {
+                    if !res.remembered.isEmpty {
+                        self.showToast(L(
+                            "Allowed & trusted: \(res.remembered.map { ConsolePathFormatter.shortName($0) }.joined(separator: ", "))",
+                            zh: "已放行并设为始终允许：\(res.remembered.map { ConsolePathFormatter.shortName($0) }.joined(separator: ", "))"
+                        ))
+                    } else {
+                        self.showToast(L("Confirmation submitted (\(choice))", zh: "已提交确认选择（\(choice)）"))
+                    }
+                } else {
+                    self.showToast(res.message, isError: true)
+                }
+                await self.refreshAll(quiet: true)
+            } catch {
+                guard let self else { return }
+                self.isRespondingConfirmation = false
+                self.showToast(Self.describeError(error), isError: true)
+            }
+        }
+    }
+
+    public func chooseAndAddFolderApproval() {
+        guard !isSnapshot else { return }
+        let panel = NSOpenPanel()
+        panel.title = L("Select Trusted Folder for Auto-Approval", zh: "选择要加入「始终允许」的项目目录")
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = false
+        if panel.runModal() == .OK, let url = panel.url {
+            addFolderApproval(path: url.path)
+        }
+    }
+
+    public func addFolderApproval(path: String) {
+        guard !isSnapshot else { return }
+        isUpdatingApprovals = true
+        let socketURL = CastorPaths.socketPath()
+        let canonical = CastorPaths.canonicalPath(path)
+
+        Task { @MainActor [weak self] in
+            do {
+                let res: ApprovalAddResult = try await Task.detached(priority: .userInitiated) {
+                    let client = UnixSocketClient(socketURL: socketURL)
+                    return try await client.callTyped(
+                        method: "approvals.add",
+                        params: ApprovalAddParams(path: canonical, source: "console"),
+                        timeoutSec: 15.0
+                    )
+                }.value
+                guard let self else { return }
+                self.isUpdatingApprovals = false
+                self.folderApprovals = res.folders
+                self.showToast(
+                    res.ok ? L("Added trusted folder: \(ConsolePathFormatter.shortName(res.path ?? canonical))", zh: "已添加信任目录：\(ConsolePathFormatter.shortName(res.path ?? canonical))") : res.message,
+                    isError: !res.ok
+                )
+            } catch {
+                guard let self else { return }
+                self.isUpdatingApprovals = false
+                self.showToast(Self.describeError(error), isError: true)
+            }
+        }
+    }
+
+    public func revokeFolderApproval(path: String) {
+        guard !isSnapshot else { return }
+        isUpdatingApprovals = true
+        let socketURL = CastorPaths.socketPath()
+        let canonical = CastorPaths.canonicalPath(path)
+
+        Task { @MainActor [weak self] in
+            do {
+                let res: ApprovalRevokeResult = try await Task.detached(priority: .userInitiated) {
+                    let client = UnixSocketClient(socketURL: socketURL)
+                    return try await client.callTyped(
+                        method: "approvals.revoke",
+                        params: ApprovalRevokeParams(path: canonical),
+                        timeoutSec: 15.0
+                    )
+                }.value
+                guard let self else { return }
+                self.isUpdatingApprovals = false
+                self.folderApprovals = res.folders
+                self.showToast(
+                    res.revoked
+                        ? L("Revoked trusted folder: \(ConsolePathFormatter.shortName(res.path))", zh: "已撤销信任目录：\(ConsolePathFormatter.shortName(res.path))")
+                        : L("Folder not found in trusted rules", zh: "信任目录规则中未找到该路径"),
+                    isError: !res.revoked
+                )
+            } catch {
+                guard let self else { return }
+                self.isUpdatingApprovals = false
+                self.showToast(Self.describeError(error), isError: true)
+            }
+        }
+    }
+
     public func copyText(_ text: String, label: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -1169,13 +1813,17 @@ public final class ConsoleStore: ObservableObject {
     }
 
     public func showToast(_ message: String, isError: Bool = false) {
-        toastMessage = message
-        toastIsError = isError
+        animate(ConsoleMotion.overlay) {
+            toastMessage = message
+            toastIsError = isError
+        }
         toastClearTask?.cancel()
         toastClearTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 3_600_000_000)
             if !Task.isCancelled {
-                self?.toastMessage = nil
+                self?.animate(ConsoleMotion.overlay) {
+                    self?.toastMessage = nil
+                }
             }
         }
     }
@@ -1191,6 +1839,16 @@ public final class ConsoleStore: ObservableObject {
 
     public static func makeSnapshotStore(tab: ConsoleTab, showNewTask: Bool = false) -> ConsoleStore {
         let store = ConsoleStore(initialTab: tab, openNewTask: showNewTask, isSnapshot: true)
+        if ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_SIDEBAR_COLLAPSED"] == "1" {
+            store.sidebarCollapsed = true
+        }
+        if let prefsEnv = ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_PREFS_TAB"],
+           let parsedPrefs = PrefsTab.parse(prefsEnv) {
+            store.selectedPrefsTab = parsedPrefs
+            store.selectedTab = .settings
+        }
+        store.settingsExpanded = (store.selectedTab == .settings)
+            && (ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_SETTINGS_COLLAPSED"] != "1")
         let isZH = CastorLocalization.language == .zhHans
         let now = Date()
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -1208,11 +1866,74 @@ public final class ConsoleStore: ObservableObject {
             geminiRunning: true,
             screenLocked: false,
             displayAsleep: false,
+            passwordRequired: false,
+            keybagLockState: 0,
+            graceRemainingSec: nil,
+            screenSaverRunning: false,
             activeUserAlias: "user1",
+            activeUserNickname: isZH ? "个人主号" : "Personal Pro",
+            accountCount: 3,
+            pendingAccountSwitch: nil,
             connectedFolders: ["\(home)/code", codeGeminiDock],
             activeTaskCount: 1,
             idleSlotCount: 2
         )
+        store.accountsList = AccountsListResult(
+            activeAlias: "user1",
+            accounts: [
+                AccountInfo(
+                    alias: "user1",
+                    nickname: isZH ? "个人主号" : "Personal Pro",
+                    email: "personal@example.com",
+                    customNickname: isZH ? "个人主号" : "Personal Pro",
+                    isActive: true,
+                    status: "active",
+                    authorizedFolders: ["\(home)/code", codeGeminiDock],
+                    activeTaskCount: 1,
+                    idleSlotCount: 2,
+                    menuMapped: true
+                ),
+                AccountInfo(
+                    alias: "user2",
+                    nickname: isZH ? "工作室 Pro" : "Work Studio",
+                    email: "studio@example.com",
+                    customNickname: isZH ? "工作室 Pro" : "Work Studio",
+                    isActive: false,
+                    status: "ready",
+                    authorizedFolders: [codeCastor, "\(home)/workspace"],
+                    activeTaskCount: 0,
+                    idleSlotCount: 3,
+                    menuMapped: true
+                ),
+                AccountInfo(
+                    alias: "user3",
+                    nickname: isZH ? "研究备用号" : "Research Backup",
+                    email: "research@example.com",
+                    customNickname: isZH ? "研究备用号" : "Research Backup",
+                    isActive: false,
+                    status: "cooldown",
+                    cooldownUntil: now.addingTimeInterval(920),
+                    cooldownReason: isZH ? "额度冷却中（自动保护）" : "Rate limit cooldown",
+                    authorizedFolders: ["\(home)/experiments"],
+                    activeTaskCount: 0,
+                    idleSlotCount: 1,
+                    menuMapped: true
+                ),
+            ],
+            routes: [
+                AccountRouteRule(id: "rt_castor", pattern: "~/code/castor", accountAlias: "user2", addedAt: now.addingTimeInterval(-86400)),
+                AccountRouteRule(id: "rt_geminidock", pattern: "~/code/geminidock", accountAlias: "user1", addedAt: now.addingTimeInterval(-43200)),
+            ],
+            autoRouteSwitchEnabled: true,
+            adaptiveFailoverEnabled: true,
+            minSwitchCooldownSec: 15.0,
+            pendingSwitch: nil,
+            configFilePath: "\(home)/.castor/accounts.json"
+        )
+        store.folderApprovals = [
+            FolderApprovalRule(path: codeCastor, addedAt: now.addingTimeInterval(-7200), source: "console"),
+            FolderApprovalRule(path: "\(home)/.cargo", addedAt: now.addingTimeInterval(-1800), source: "task tsk_2c07a114"),
+        ]
 
         let runningTask = TaskRecord(
             taskId: "tsk_8f2a9c01",
@@ -1287,6 +2008,38 @@ public final class ConsoleStore: ObservableObject {
         )
 
         store.tasks = [runningTask, attentionTask, doneTask]
+        let snapSelectAttention = ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_TASK"] == "attention"
+        if snapSelectAttention {
+            store.selectedTaskId = attentionTask.taskId
+            store.selectedTaskDetail = TaskDetailResult(
+                task: attentionTask,
+                events: [
+                    TaskEventRecord(id: 1, taskId: attentionTask.taskId, ts: now.addingTimeInterval(-190), eventType: "phase.queued", message: "Task queued"),
+                    TaskEventRecord(id: 2, taskId: attentionTask.taskId, ts: now.addingTimeInterval(-186), eventType: "phase.running", message: "Dispatched to conversation sidebar.conversation.c_01JCASTORATT"),
+                    TaskEventRecord(
+                        id: 3,
+                        taskId: attentionTask.taskId,
+                        ts: now.addingTimeInterval(-30),
+                        eventType: "confirmation.requested",
+                        message: "Confirmation required [q1]: Allow access to .cargo, .rustup?"
+                    ),
+                ],
+                pendingConfirmation: PendingConfirmation(
+                    id: "q1",
+                    kind: "folder_access",
+                    title: "Allow access to .cargo, .rustup?",
+                    body: isZH
+                        ? "Gemini 请求读取上述目录以继续执行构建校验。"
+                        : "Gemini requests read access to these folders to verify the build.",
+                    names: [".cargo", ".rustup"],
+                    paths: [".cargo": "\(home)/.cargo", ".rustup": ""],
+                    buttons: ["Cancel", "Allow"],
+                    options: ["allow", "always", "deny"],
+                    askedAt: now.addingTimeInterval(-30)
+                )
+            )
+            return store
+        }
         store.selectedTaskId = doneTask.taskId
         store.selectedTaskDetail = TaskDetailResult(
             task: doneTask,
@@ -1417,6 +2170,18 @@ public final class ConsoleStore: ObservableObject {
             activeSessionCount: 0
         )
         store.updater.state = .upToDate(checkedAt: now)
+
+        if ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_EMPTY"] == "1" {
+            store.tasks = []
+            store.selectedTaskId = nil
+            store.selectedTaskDetail = nil
+            store.isComposingNewTask = true
+            store.newTaskDraft.briefText = ""
+        } else if showNewTask {
+            store.isComposingNewTask = true
+            store.selectedTaskId = nil
+            store.showNewTaskSheet = false
+        }
 
         return store
     }

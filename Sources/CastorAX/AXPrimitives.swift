@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CastorProtocol
 import Darwin
 import Foundation
 
@@ -101,9 +102,31 @@ public enum AXPrimitives {
         return unsafeDowncast(o, to: AXValue.self)
     }
 
-    // MARK: - TCC Accessibility Trust Check
+    // MARK: - TCC Accessibility Trust & Permission Tiers
 
-    public static func checkAccessibilityTrustedForGemini() -> Bool {
+    public enum AccessibilityPermissionTier: String, Sendable, Equatable {
+        case macOS27_3Plus
+        case macOS27_0To27_2
+        case legacyMacOS26OrEarlier
+    }
+
+    public static func currentPermissionTier(
+        version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> AccessibilityPermissionTier {
+        if version.majorVersion > 27 || (version.majorVersion == 27 && version.minorVersion >= 3) {
+            return .macOS27_3Plus
+        }
+        if version.majorVersion == 27 {
+            return .macOS27_0To27_2
+        }
+        return .legacyMacOS26OrEarlier
+    }
+
+    public static func requestAccessibilityPermissionForGemini(prompt: Bool = true) -> Bool {
+        var options: [String: Any] = [:]
+        if prompt {
+            options["AXTrustedCheckOptionPrompt"] = true
+        }
         if #available(macOS 27.3, *) {
             // macOS 27.3+ supports per-target Accessibility authorization.
             // Dynamically resolve symbol via dlsym(RTLD_DEFAULT, ...) to stay compatible across SDKs.
@@ -111,11 +134,17 @@ public enum AXPrimitives {
             if let sym = dlsym(rtldDefault, "kAXTrustedCheckOptionTargetBundleIdentifier"),
                let keyRef = sym.assumingMemoryBound(to: Unmanaged<CFString>?.self).pointee {
                 let key = keyRef.takeUnretainedValue() as String
-                let options = [key: GeminiConstants.bundleID] as CFDictionary
-                return AXIsProcessTrustedWithOptions(options)
+                options[key] = GeminiConstants.bundleID
             }
         }
-        return AXIsProcessTrusted()
+        if options.isEmpty {
+            return AXIsProcessTrusted()
+        }
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+
+    public static func checkAccessibilityTrustedForGemini() -> Bool {
+        requestAccessibilityPermissionForGemini(prompt: false)
     }
 
     // MARK: - Attribute & Action Primitives
@@ -825,21 +854,7 @@ public enum AXPrimitives {
         return AXUIElementSetAttributeValue(sb, kAXValueAttribute as CFString, NSNumber(value: clamped) as CFTypeRef) == .success
     }
 
-    internal static func findSidebarConversationWithScroll(
-        _ axApp: AXUIElement,
-        convId: String
-    ) -> SidebarScrollSearchResult {
-        guard let mw = getMainWindow(axApp) else {
-            return SidebarScrollSearchResult(item: nil, scrolled: false, scrollBefore: nil)
-        }
-        let scrollBefore = readSidebarScrollPos(mw)
-        if let direct = findSidebarConversationById(mw, convId: convId) {
-            return SidebarScrollSearchResult(item: direct, scrolled: false, scrollBefore: scrollBefore)
-        }
-        guard let origPos = scrollBefore else {
-            return SidebarScrollSearchResult(item: nil, scrolled: false, scrollBefore: nil)
-        }
-
+    public static func sidebarScrollTargets(from origPos: Double) -> [Double] {
         var targets: [Double] = []
         var pos = origPos + AXTuning.sidebarScrollStep
         while pos < 1.0 && targets.count < AXTuning.sidebarMaxScrollSteps {
@@ -856,6 +871,25 @@ public enum AXPrimitives {
                 topPos += AXTuning.sidebarScrollStep
             }
         }
+        return targets
+    }
+
+    internal static func findSidebarConversationWithScroll(
+        _ axApp: AXUIElement,
+        convId: String
+    ) -> SidebarScrollSearchResult {
+        guard let mw = getMainWindow(axApp) else {
+            return SidebarScrollSearchResult(item: nil, scrolled: false, scrollBefore: nil)
+        }
+        let scrollBefore = readSidebarScrollPos(mw)
+        if let direct = findSidebarConversationById(mw, convId: convId) {
+            return SidebarScrollSearchResult(item: direct, scrolled: false, scrollBefore: scrollBefore)
+        }
+        guard let origPos = scrollBefore else {
+            return SidebarScrollSearchResult(item: nil, scrolled: false, scrollBefore: nil)
+        }
+
+        let targets = sidebarScrollTargets(from: origPos)
 
         var didScroll = false
         for target in targets {
@@ -887,6 +921,52 @@ public enum AXPrimitives {
             }
         }
         return readSidebarScrollPos(mw)
+    }
+
+    /// Picks the newly created conversation strictly from rows that are BOTH unseen in `beforeIds`
+    /// and currently selected, preventing pinned older chats from being mistaken for the new one.
+    public static func pickNewConversationId(
+        _ items: [(id: String, selected: Bool)],
+        beforeIds: Set<String>
+    ) -> String? {
+        items.first(where: { $0.selected && !beforeIds.contains($0.id) })?.id
+    }
+
+    internal static func findNewConversationId(
+        _ axApp: AXUIElement,
+        beforeIds: Set<String>,
+        timeoutSec: Double
+    ) -> (id: String, scrolled: Bool, scrollBefore: Double?) {
+        func selectedNewId() -> String? {
+            guard let w = getMainWindow(axApp) else { return nil }
+            let items = listSidebarConversations(w)
+                .filter { !beforeIds.contains($0.id) }
+                .map { item -> (id: String, selected: Bool) in
+                    let sel = isElementOrRowSelected(item.element)
+                    return (item.id, sel.btnSelected || sel.btnValueSelected || sel.parentRowSelected)
+                }
+            return pickNewConversationId(items, beforeIds: beforeIds)
+        }
+        var found: String? = nil
+        if waitUntil(timeoutSec: timeoutSec, intervalMs: 120, {
+            found = selectedNewId()
+            return found != nil
+        }) {
+            return (found ?? "", false, nil)
+        }
+        guard let mw = getMainWindow(axApp), let origPos = readSidebarScrollPos(mw) else {
+            return ("", false, nil)
+        }
+        var didScroll = false
+        for target in sidebarScrollTargets(from: origPos) {
+            guard let w = getMainWindow(axApp), setSidebarScrollPos(w, value: target) else { break }
+            didScroll = true
+            usleep(AXTuning.sidebarScrollSettleUs)
+            if let id = selectedNewId() {
+                return (id, didScroll, origPos)
+            }
+        }
+        return ("", didScroll, origPos)
     }
 
     // MARK: - Backup Limit & Tool Confirmation Helpers
@@ -997,6 +1077,108 @@ public enum AXPrimitives {
             container = axParent(card)
         }
         return nil
+    }
+
+    /// Parses Gemini folder-access prompt titles (both EN & ZH) into folder basenames.
+    public static func folderAccessNames(_ text: String) -> [String]? {
+        let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let patterns = [
+            #"^Allow access to (.+?)\s*[?？]$"#,
+            #"^(?:要)?允许访问\s*[“「『"]?(.+?)[”」』"]?\s*(?:吗)?\s*[?？]$"#,
+        ]
+        var captured: String? = nil
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(in: title, range: NSRange(title.startIndex..., in: title)),
+                  let range = Range(match.range(at: 1), in: title) else { continue }
+            captured = String(title[range])
+            break
+        }
+        guard let raw = captured else { return nil }
+        let normalized = raw
+            .replacingOccurrences(of: " and ", with: ",")
+            .replacingOccurrences(of: "、", with: ",")
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: " 和 ", with: ",")
+        let names = normalized
+            .split(separator: ",")
+            .map {
+                $0.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "“”「」『』\"")))
+            }
+            .filter { !$0.isEmpty }
+        return names.isEmpty ? nil : names
+    }
+
+    internal static func confirmationButtonLabel(_ el: AXUIElement) -> String {
+        let id = axString(el, "AXIdentifier")
+        if id.hasPrefix("tab_stop_") {
+            return String(id.dropFirst("tab_stop_".count))
+        }
+        let desc = axString(el, kAXDescriptionAttribute)
+        return desc.isEmpty ? axString(el, kAXTitleAttribute) : desc
+    }
+
+    internal static func findConfirmationCards(_ window: AXUIElement) -> [(card: ConfirmationCard, buttons: [String: AXUIElement])] {
+        let scanDepth = 20
+        let cardInnerDepth = 3
+        var groups: [AXUIElement] = []
+        axFindAllInContent(window, maxDepth: scanDepth, pred: { el in
+            axString(el, kAXRoleAttribute) == "AXGroup" && !axString(el, kAXDescriptionAttribute).isEmpty
+        }, out: &groups)
+        var out: [(card: ConfirmationCard, buttons: [String: AXUIElement])] = []
+        for g in groups {
+            if isBackupLimitCardGroup(g) { continue }
+            let title = axString(g, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasHeading = axFind(g, maxDepth: 2, pred: { el in
+                axString(el, kAXRoleAttribute) == "AXHeading" &&
+                [kAXDescriptionAttribute, kAXValueAttribute, kAXTitleAttribute].contains {
+                    axString(el, $0).trimmingCharacters(in: .whitespacesAndNewlines) == title
+                }
+            }) != nil
+            guard hasHeading else { continue }
+
+            var btnEls: [AXUIElement] = []
+            axFindAll(g, maxDepth: cardInnerDepth, pred: { el in
+                axString(el, kAXRoleAttribute) == "AXButton" &&
+                axString(el, "AXIdentifier").hasPrefix("tab_stop_") &&
+                axBool(el, kAXEnabledAttribute) != false
+            }, out: &btnEls)
+            guard !btnEls.isEmpty else { continue }
+
+            var labels: [String] = []
+            var map: [String: AXUIElement] = [:]
+            for b in btnEls {
+                let label = confirmationButtonLabel(b)
+                if label.isEmpty || map[label] != nil { continue }
+                labels.append(label)
+                map[label] = b
+            }
+            guard !labels.isEmpty else { continue }
+
+            var body = ""
+            if let t = axFind(g, maxDepth: cardInnerDepth, pred: { el in
+                let val = axString(el, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+                return axString(el, kAXRoleAttribute) == "AXStaticText" && !val.isEmpty && val != title
+            }) {
+                body = axString(t, kAXValueAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
+            let kind: String
+            let names: [String]
+            if let folderNames = folderAccessNames(title) {
+                kind = "folder_access"
+                names = folderNames
+            } else if let toolName = toolConfirmationName(title) {
+                kind = "tool"
+                names = [toolName]
+            } else {
+                kind = "unknown"
+                names = []
+            }
+
+            out.append((ConfirmationCard(kind: kind, title: title, body: body, names: names, buttons: labels), map))
+        }
+        return out
     }
 
     internal static func isConversationIdleAndReady(_ mw: AXUIElement) -> Bool {

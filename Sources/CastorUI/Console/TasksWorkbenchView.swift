@@ -1,955 +1,1333 @@
+import AppKit
 import CastorProtocol
 import SwiftUI
 
-public struct TasksWorkbenchView: View {
-    @ObservedObject public var store: ConsoleStore
+internal struct TasksWorkbenchView: View {
+    @ObservedObject var store: ConsoleStore
+    @ObservedObject var draft: NewTaskDraft
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState private var inlinePromptFocused: Bool
+    @Namespace private var railNamespace
 
-    public init(store: ConsoleStore) {
+    init(store: ConsoleStore) {
         self.store = store
+        self.draft = store.newTaskDraft
     }
 
-    public var body: some View {
+    var body: some View {
         let _ = store.appLanguage
+        let _ = store.themeRevision
         HStack(spacing: 0) {
-            taskListPane
-                .frame(width: 312)
+            leftThreadRail
+                .frame(width: 248)
 
-            Rectangle()
-                .fill(ConsolePalette.subtleDivider)
-                .frame(width: 1)
+            ConsoleHairline(vertical: true)
 
-            taskDetailPane
+            rightDetailOrComposer
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .background(ConsolePalette.detailCanvas)
     }
 
-    // MARK: - Left Task List Pane
+    // MARK: - T3 Left Project-Grouped Thread Rail (268pt)
 
-    private var taskListPane: some View {
-        VStack(spacing: 0) {
-            taskListHeader
+    private struct ProjectThreadGroup {
+        let projectDir: String
+        let projectName: String
+        let tasks: [TaskRecord]
+    }
 
-            Rectangle()
-                .fill(ConsolePalette.subtleDivider)
-                .frame(height: 1)
-
-            if store.filteredTasks.isEmpty {
-                taskListEmptyState
+    private func groupedTasks(_ list: [TaskRecord]) -> [ProjectThreadGroup] {
+        var order: [String] = []
+        var buckets: [String: [TaskRecord]] = [:]
+        for task in list {
+            let key = task.projectDir.isEmpty ? task.mountDir : task.projectDir
+            if buckets[key] == nil {
+                order.append(key)
+                buckets[key] = [task]
             } else {
-                taskListScrollView
+                buckets[key]?.append(task)
             }
         }
-    }
-
-    private var taskListHeader: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            taskListTitleBar
-            taskFilterBar
-            taskSearchBar
-        }
-        .padding(.horizontal, 14)
-        .padding(.top, 18)
-        .padding(.bottom, 12)
-    }
-
-    private var taskListTitleBar: some View {
-        HStack {
-            Text(L("Tasks", zh: "任务"))
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(ConsolePalette.textPrimary)
-
-            Spacer()
-
-            Button {
-                if !store.isSnapshot {
-                    Task { @MainActor in
-                        await store.refreshAll(quiet: false)
-                    }
-                }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(ConsolePalette.textSecondary)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(Color.white.opacity(0.07)))
-                    .contentShape(Circle())
-            }
-            .contentShape(Circle())
-            .buttonStyle(.plain)
-            .help(L("Refresh task list", zh: "刷新任务列表"))
-        }
-    }
-
-    private var taskFilterBar: some View {
-        let activeCount = store.tasks.filter { !$0.phase.isTerminal }.count
-        let issuesCount = store.tasks.filter { $0.phase.isIssue }.count
-        return HStack(spacing: 4) {
-            ForEach(ConsoleStore.TaskFilter.allCases, id: \.self) { filter in
-                let badgeCount: Int = {
-                    switch filter {
-                    case .active: return activeCount
-                    case .issues: return issuesCount
-                    case .all, .done: return 0
-                    }
-                }()
-                taskFilterButton(filter, badgeCount: badgeCount)
-            }
-        }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.black.opacity(0.25))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
-        )
-    }
-
-    private func taskFilterButton(_ filter: ConsoleStore.TaskFilter, badgeCount: Int) -> some View {
-        let selected = store.taskFilter == filter
-        let badgeColor: Color = filter == .issues ? ConsolePalette.coral : ConsolePalette.cyanGlow
-        let labelColor: Color = selected ? .white : ConsolePalette.textSecondary
-        let fillColor: Color = selected ? ConsolePalette.cyanGlow.opacity(0.20) : Color.white.opacity(0.001)
-        let borderColor: Color = selected ? ConsolePalette.cyanGlow.opacity(0.45) : Color.white.opacity(0.001)
-
-        return Button {
-            store.taskFilter = filter
-        } label: {
-            HStack(spacing: 4) {
-                Text(filter.label)
-                if badgeCount > 0 {
-                    Text("\(badgeCount)")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(badgeColor)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(badgeColor.opacity(0.16)))
-                }
-            }
-            .font(.system(size: 11, weight: selected ? .semibold : .medium))
-            .foregroundStyle(labelColor)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(fillColor)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(borderColor, lineWidth: 0.75)
-                    )
+        return order.map { key in
+            ProjectThreadGroup(
+                projectDir: key,
+                projectName: ConsolePathFormatter.shortName(key),
+                tasks: buckets[key] ?? []
             )
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .buttonStyle(.plain)
     }
 
-    private var taskSearchBar: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11))
-                .foregroundStyle(ConsolePalette.textMuted)
-            TextField(L("Search tasks or folders", zh: "搜索任务或项目目录"), text: $store.searchQuery)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundStyle(ConsolePalette.textPrimary)
-            if !store.searchQuery.isEmpty {
-                Button {
-                    store.searchQuery = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
+    private var leftThreadRail: some View {
+        let filtered = store.filteredTasks
+        let groups = groupedTasks(filtered)
+        let hasMultiAccounts = (store.accountsList?.accounts.count ?? 0) > 1
+        let hasAnyTasks = !store.tasks.isEmpty
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(ConsolePalette.textMuted)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
+
+                    TextField(L("Search threads…", zh: "搜索线程…"), text: $store.searchQuery)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12))
+
+                    if !store.searchQuery.isEmpty {
+                        Button {
+                            store.searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(ConsolePalette.textMuted)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.black.opacity(0.25))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
-        )
-    }
+                .padding(.horizontal, 8)
+                .frame(height: 27)
+                .background(
+                    RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                        .fill(ConsolePalette.subsurface.opacity(0.8))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                                .strokeBorder(ConsolePalette.hairline, lineWidth: 0.5)
+                        )
+                )
 
-    private var taskListEmptyState: some View {
-        VStack(spacing: 10) {
-            Spacer()
-            Image(systemName: "tray")
-                .font(.system(size: 26))
-                .foregroundStyle(ConsolePalette.textMuted)
-            Text(store.tasks.isEmpty ? L("No tasks yet", zh: "暂无任务") : L("No matching tasks", zh: "无匹配任务"))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(ConsolePalette.textSecondary)
-            Text(L(
-                "Click + New Task to run Gemini in the background for any connected folder.",
-                zh: "点击「新建任务」，即可在任意已授权目录中让 Gemini 后台执行。"
-            ))
-                .font(.system(size: 11.5))
-                .foregroundStyle(ConsolePalette.textMuted)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-            ConsoleActionButton(L("New Task", zh: "新建任务"), icon: "plus", style: .primary, compact: true) {
-                store.openNewTaskComposer()
-            }
-            Spacer()
-        }
-    }
+                Menu {
+                    ForEach(ConsoleStore.TaskFilter.allCases, id: \.self) { filter in
+                        Button {
+                            store.taskFilter = filter
+                        } label: {
+                            if store.taskFilter == filter {
+                                Label(filter.label, systemImage: "checkmark")
+                            } else {
+                                Text(filter.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(store.taskFilter == .all ? ConsolePalette.textSecondary : ConsolePalette.accent)
+                        .frame(width: 24, height: 24)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(L("Filter threads", zh: "筛选任务状态"))
 
-    private var taskListScrollView: some View {
-        ScrollView {
-            LazyVStack(spacing: 7) {
-                ForEach(store.filteredTasks, id: \.taskId) { task in
-                    taskRow(task)
+                ConsoleToolbarIconButton(
+                    systemName: "square.and.pencil",
+                    help: L("New Task (⌘N)", zh: "新建任务 (⌘N)"),
+                    tint: ConsolePalette.textPrimary
+                ) {
+                    store.openNewTaskComposer()
                 }
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+
+            ConsoleHairline()
+
+            if !hasAnyTasks && store.searchQuery.isEmpty {
+                connectedWorkspacesList
+            } else if filtered.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Text(L("No matching threads", zh: "没有符合条件的线程"))
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(ConsolePalette.textSecondary)
+                    if store.taskFilter != .all || !store.searchQuery.isEmpty {
+                        ConsoleActionButton(L("Show All", zh: "显示全部"), style: .secondary, compact: true) {
+                            store.taskFilter = .all
+                            store.searchQuery = ""
+                        }
+                    }
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(16)
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(groups, id: \.projectDir) { group in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    projectBadge(group.projectName)
+                                    Text(group.projectName)
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(ConsolePalette.textSecondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text("\(group.tasks.count)")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(ConsolePalette.textMuted)
+                                        .monospacedDigit()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 2)
+
+                                ForEach(group.tasks, id: \.taskId) { task in
+                                    threadRow(task)
+                                }
+                            }
+                        }
+                    }
+                    .padding(8)
+                }
+            }
+
+            if hasAnyTasks || hasMultiAccounts {
+                ConsoleHairline()
+                HStack(spacing: 6) {
+                    Text(
+                        hasAnyTasks
+                            ? L("\(filtered.count) threads", zh: "\(filtered.count) 条线程")
+                            : L("Ready to dispatch", zh: "就绪")
+                    )
+                    .font(.system(size: 11))
+                    .foregroundStyle(ConsolePalette.textMuted)
+
+                    Spacer()
+
+                    if hasMultiAccounts {
+                        Button {
+                            store.showAllAccountsTasks.toggle()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: store.showAllAccountsTasks ? "person.2" : "person")
+                                    .font(.system(size: 10.5))
+                                Text(store.showAllAccountsTasks ? L("All Accounts", zh: "全部账号") : L("Active Only", zh: "仅当前账号"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .foregroundStyle(store.showAllAccountsTasks ? ConsolePalette.accent : ConsolePalette.textSecondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+            }
+        }
+        .background(ConsolePalette.listCanvas)
+    }
+
+    private var connectedWorkspacesList: some View {
+        let folders = store.availableConnectedFolders
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L("WORKSPACES", zh: "已连接工作区"))
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textMuted)
+                    .tracking(0.5)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+
+                if folders.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(L("Connect a project folder or choose one directly when composing.", zh: "可先连接 Gemini 工作目录，或在右侧直接选择项目目录发起任务。"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(ConsolePalette.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ConsoleActionButton(L("Choose Folder…", zh: "选择目录…"), icon: "folder.badge.plus", style: .secondary, compact: true) {
+                            store.openNewTaskComposer()
+                            store.chooseDirectoryWithPanel()
+                        }
+                    }
+                    .padding(10)
+                } else {
+                    ForEach(folders, id: \.self) { folder in
+                        let name = ConsolePathFormatter.shortName(folder)
+                        let selected = draft.dir == folder
+                        Button {
+                            draft.dir = folder
+                            store.openNewTaskComposer()
+                        } label: {
+                            HStack(spacing: 8) {
+                                projectBadge(name)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(name)
+                                        .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                        .foregroundStyle(ConsolePalette.textPrimary)
+                                        .lineLimit(1)
+                                    Text(ConsolePathFormatter.tilde(folder))
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(ConsolePalette.textMuted)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 4)
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(ConsolePalette.accent)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(selected ? ConsolePalette.rowSelected : Color.clear)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(ConsolePressButtonStyle())
+                    }
+                }
+            }
+            .padding(8)
         }
     }
 
-    private func taskRow(_ task: TaskRecord) -> some View {
-        let selected = store.selectedTaskId == task.taskId
-        let hovered = store.hoveredTaskId == task.taskId
-        let tint = task.phase.badgeColor
-        let titleText = ConsoleDisplayFormatter.cleanTitle(
-            (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                ? task.convTitle!
-                : task.briefText
-        )
-        let previewText = ConsoleDisplayFormatter.cleanPreview(
-            summary: task.summary,
-            briefText: task.briefText,
-            titleText: titleText
-        )
+    private func projectBadge(_ name: String) -> some View {
+        let letters = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2)).uppercased()
+        var hash: UInt64 = 5381
+        for byte in name.lowercased().utf8 {
+            hash = ((hash << 5) &+ hash) &+ UInt64(byte)
+        }
+        let tints: [Color] = [
+            Color(nsColor: .systemBlue),
+            Color(nsColor: .systemTeal),
+            Color(nsColor: .systemIndigo),
+            Color(nsColor: .systemOrange),
+            Color(nsColor: .systemPurple),
+            Color(nsColor: .systemGreen),
+        ]
+        let tint = tints[Int(hash % UInt64(tints.count))]
+
+        return RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+            .fill(tint.opacity(0.18))
+            .overlay(
+                Text(letters.isEmpty ? "PJ" : letters)
+                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                    .foregroundStyle(tint)
+            )
+            .frame(width: 17, height: 17)
+    }
+
+    private func threadRow(_ task: TaskRecord) -> some View {
+        let isSelected = !store.isComposingNewTask && store.selectedTaskId == task.taskId
+        let isHovered = store.hoveredTaskId == task.taskId
+        let rawTitle = (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? task.convTitle!
+            : task.briefText
+        let title = ConsoleDisplayFormatter.cleanTitle(rawTitle)
+        let modelLabel = ConsoleDisplayFormatter.cleanModelName(task.model)
+        let elapsed = ConsoleDurationFormatter.elapsed(from: task.createdAt, to: task.finishedAt)
+        let preview = ConsoleDisplayFormatter.cleanPreview(summary: task.summary, briefText: task.briefText, titleText: title)
+        let subtitle: String = {
+            if !preview.isEmpty { return preview }
+            if let modelLabel { return modelLabel }
+            return task.phase.displayLabel
+        }()
 
         return Button {
             store.selectTask(task.taskId)
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(tint)
-                        .frame(width: 7, height: 7)
-                        .shadow(color: tint.opacity(0.6), radius: 3)
+            HStack(alignment: .top, spacing: 8) {
+                ConsoleTaskStatusIcon(phase: task.phase, size: 12)
+                    .padding(.top, 2.5)
 
-                    Text(titleText)
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(ConsolePalette.textPrimary)
-                        .lineLimit(1)
-
-                    Spacer(minLength: 4)
-
-                    Text(ConsoleDurationFormatter.elapsed(from: task.createdAt, to: task.finishedAt))
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(ConsolePalette.textMuted)
-                }
-
-                if !previewText.isEmpty {
-                    ConsoleInlineMarkdown.text(previewText, baseSize: 11, baseColor: ConsolePalette.textSecondary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                }
-
-                HStack(spacing: 6) {
-                    Text(ConsolePathFormatter.shortName(task.projectDir))
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.85))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.10)))
-
-                    if task.ephemeral {
-                        Text(L("Auto-clean", zh: "用完删除"))
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(ConsolePalette.textMuted)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.06)))
-                    }
-
-                    Spacer()
-
-                    Text(task.phase.displayLabel)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(tint)
-                }
-            }
-            .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(selected ? ConsolePalette.surfaceSelected : (hovered ? Color.white.opacity(0.065) : ConsolePalette.cardFill))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .strokeBorder(selected ? ConsolePalette.cyanGlow.opacity(0.55) : (hovered ? Color.white.opacity(0.18) : ConsolePalette.cardBorder), lineWidth: 1)
-                    )
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .buttonStyle(.plain)
-        .onHover { isHovered in
-            if isHovered {
-                store.hoveredTaskId = task.taskId
-            } else if store.hoveredTaskId == task.taskId {
-                store.hoveredTaskId = nil
-            }
-        }
-    }
-
-    // MARK: - Right Task Detail Pane
-
-    @ViewBuilder
-    private var taskDetailPane: some View {
-        if let task = store.selectedTaskRecord {
-            VStack(spacing: 0) {
-                detailHeader(task)
-
-                Rectangle()
-                    .fill(ConsolePalette.subtleDivider)
-                    .frame(height: 1)
-
-                detailBody(task)
-
-                Rectangle()
-                    .fill(ConsolePalette.subtleDivider)
-                    .frame(height: 1)
-
-                detailComposerBar(task)
-            }
-        } else {
-            VStack(spacing: 12) {
-                Spacer()
-                Image(systemName: "sparkles.rectangle.stack")
-                    .font(.system(size: 34))
-                    .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.75))
-                Text(L("Select a task to view results", zh: "选择一个任务以查看执行结果"))
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(ConsolePalette.textPrimary)
-                Text(L("Or start a new task directly from Castor.", zh: "或直接从 Castor 发起一个新的后台任务。"))
-                    .font(.system(size: 12))
-                    .foregroundStyle(ConsolePalette.textMuted)
-                ConsoleActionButton(L("New Task", zh: "新建任务"), icon: "plus", style: .primary) {
-                    store.openNewTaskComposer()
-                }
-                Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private func detailHeader(_ task: TaskRecord) -> some View {
-        let headline = ConsoleDisplayFormatter.cleanTitle(
-            (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
-                ? task.convTitle!
-                : task.briefText
-        )
-        let mappedEvents = (store.selectedTaskDetail?.events ?? []).map(ConsoleDisplayFormatter.friendlyEvent)
-        let visibleEventsCount = store.showTechnicalTimeline
-            ? mappedEvents.count
-            : mappedEvents.filter { !$0.isInternal }.count
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
-                HStack(spacing: 8) {
-                    ConsolePhaseBadge(phase: task.phase)
-
-                    if task.ephemeral {
-                        Text(L("Auto-clean", zh: "用完删除"))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.9))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(ConsolePalette.cyanGlow.opacity(0.11)))
-                    }
-                }
-
-                Spacer()
-
-                HStack(spacing: 8) {
-                    if task.phase == .needsAttention {
-                        ConsoleActionButton(L("Open Gemini", zh: "前往 Gemini 确认"), icon: "sparkles", style: .primary, compact: true) {
-                            store.onboardingViewModel.openGeminiApp()
-                        }
-                    }
-
-                    if !task.phase.isTerminal {
-                        ConsoleActionButton(L("Cancel", zh: "取消"), icon: "stop.fill", style: .danger, compact: true) {
-                            store.cancelSelectedTask()
-                        }
-                    } else {
-                        ConsoleActionButton(L("Run Again", zh: "重新运行"), icon: "arrow.clockwise", style: .glass, compact: true) {
-                            store.prefillRunAgain(from: task)
-                        }
-                    }
-
-                    if let text = store.selectedTaskDetail?.resultText, !text.isEmpty {
-                        ConsoleActionButton(
-                            store.copiedTextFeedback == "output" ? L("Copied", zh: "已复制") : L("Copy", zh: "复制"),
-                            icon: store.copiedTextFeedback == "output" ? "checkmark" : "doc.on.doc",
-                            style: .glass,
-                            compact: true
-                        ) {
-                            store.copyText(ConsoleDisplayFormatter.cleanMarkdownResult(text), label: "output")
-                        }
-                    }
-
-                    ConsoleActionButton(L("Open File", zh: "打开文件"), icon: "folder", style: .glass, compact: true) {
-                        store.revealPath(task.resultPath)
-                    }
-                }
-            }
-
-            Text(headline)
-                .font(.system(size: 17, weight: .bold))
-                .foregroundStyle(ConsolePalette.textPrimary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            // Metadata + Detail Tab Switcher
-            HStack(spacing: 10) {
-                Label(ConsolePathFormatter.tilde(task.projectDir), systemImage: "folder.fill")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ConsolePalette.textSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .layoutPriority(1)
-                    .help(task.projectDir)
-
-                if let modelName = ConsoleDisplayFormatter.cleanModelName(task.model) {
-                    Label(modelName, systemImage: "sparkles")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(ConsolePalette.textMuted)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-
-                Label(ConsoleDurationFormatter.elapsed(from: task.createdAt, to: task.finishedAt), systemImage: "clock")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ConsolePalette.textMuted)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                Button {
-                    store.copyText(task.taskId, label: "taskId")
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(ConsoleDisplayFormatter.shortTaskLabel(task.taskId))
-                            .lineLimit(1)
-                        Image(systemName: store.copiedTextFeedback == "taskId" ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 9))
-                    }
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(ConsolePalette.textMuted)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.05)))
-                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                }
-                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .buttonStyle(.plain)
-                .help(L("Copy task ID (\(task.taskId))", zh: "复制任务 ID (\(task.taskId))"))
-
-                Spacer(minLength: 6)
-
-                HStack(spacing: 4) {
-                    detailTabButton(.output, title: L("Result", zh: "结果"))
-                    detailTabButton(.timeline, title: L("Activity (\(visibleEventsCount))", zh: "动态 (\(visibleEventsCount))"))
-                }
-                .padding(3)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.black.opacity(0.26))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
-                )
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 18)
-        .padding(.bottom, 12)
-    }
-
-    private func detailTabButton(_ tab: ConsoleStore.DetailTab, title: String) -> some View {
-        let active = store.selectedDetailTab == tab
-        return Button {
-            store.selectedDetailTab = tab
-        } label: {
-            Text(title)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? .white : ConsolePalette.textSecondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(active ? ConsolePalette.cyanGlow.opacity(0.20) : Color.white.opacity(0.001))
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .buttonStyle(.plain)
-    }
-
-    @ViewBuilder
-    private func detailBody(_ task: TaskRecord) -> some View {
-        if store.selectedDetailTab == .timeline {
-            timelineBody
-        } else {
-            outputBody(task)
-        }
-    }
-
-    private func outputBody(_ task: TaskRecord) -> some View {
-        let isLongBrief = task.briefText.count > 180 || task.briefText.contains("\n")
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if task.phase == .needsAttention {
-                    HStack(spacing: 10) {
-                        Image(systemName: "hand.raised.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(ConsolePalette.amber)
-
-                        Text(L(
-                            "Gemini is waiting for your confirmation in its window before continuing.",
-                            zh: "Gemini 正在等待你在其窗口中确认操作后才能继续执行。"
-                        ))
-                            .font(.system(size: 12, weight: .medium))
+                VStack(alignment: .leading, spacing: 2.5) {
+                    HStack(alignment: .center, spacing: 5) {
+                        Text(title)
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(ConsolePalette.textPrimary)
-                            .lineLimit(2)
+                            .lineLimit(1)
 
-                        Spacer()
+                        Spacer(minLength: 4)
 
-                        ConsoleActionButton(L("Open Gemini", zh: "前往 Gemini 确认"), icon: "sparkles", style: .primary, compact: true) {
-                            store.onboardingViewModel.openGeminiApp()
-                        }
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(ConsolePalette.amber.opacity(0.11))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ConsolePalette.amber.opacity(0.35), lineWidth: 1))
-                    )
-                }
-
-                if let err = task.error {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 7) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                            Text(ConsoleDisplayFormatter.friendlyErrorTitle(err.code))
-                                .font(.system(size: 12.5, weight: .bold))
-                        }
-                        .foregroundStyle(ConsolePalette.coral)
-
-                        Text(err.message)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.90))
-                            .textSelection(.enabled)
-
-                        if let rem = err.remediation, !rem.isEmpty {
-                            Text(L("Tip: \(rem)", zh: "建议：\(rem)"))
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(ConsolePalette.amber)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(13)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(ConsolePalette.coral.opacity(0.12))
-                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.coral.opacity(0.35), lineWidth: 1))
-                    )
-                }
-
-                if let summary = task.summary, !summary.isEmpty {
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 12))
-                            .foregroundStyle(ConsolePalette.cyanGlow)
-                            .padding(.top, 2)
-                        ConsoleInlineMarkdown.text(summary, baseSize: 12.5, baseWeight: .medium, baseColor: ConsolePalette.textPrimary)
-                            .lineSpacing(3)
-                            .textSelection(.enabled)
-                    }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(ConsolePalette.cyanGlow.opacity(0.08))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ConsolePalette.cyanGlow.opacity(0.24), lineWidth: 1))
-                    )
-                }
-
-                if let resultText = store.selectedTaskDetail?.resultText,
-                   !resultText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let cleanMarkdown = ConsoleDisplayFormatter.cleanMarkdownResult(resultText)
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text(L("Response", zh: "执行结果"))
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(ConsolePalette.textSecondary)
-
-                            Spacer()
-
-                            HStack(spacing: 3) {
-                                Button {
-                                    store.showRawOutput = false
-                                } label: {
-                                    Text(L("Formatted", zh: "排版"))
-                                        .font(.system(size: 10, weight: !store.showRawOutput ? .semibold : .medium))
-                                        .foregroundStyle(!store.showRawOutput ? .white : ConsolePalette.textSecondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                .fill(!store.showRawOutput ? ConsolePalette.cyanGlow.opacity(0.22) : Color.white.opacity(0.001))
-                                        )
-                                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                }
-                                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                .buttonStyle(.plain)
-
-                                Button {
-                                    store.showRawOutput = true
-                                } label: {
-                                    Text(L("Raw", zh: "原文"))
-                                        .font(.system(size: 10, weight: store.showRawOutput ? .semibold : .medium))
-                                        .foregroundStyle(store.showRawOutput ? .white : ConsolePalette.textSecondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                                .fill(store.showRawOutput ? ConsolePalette.cyanGlow.opacity(0.22) : Color.white.opacity(0.001))
-                                        )
-                                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                }
-                                .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                .buttonStyle(.plain)
-                            }
-                            .padding(2)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(Color.black.opacity(0.30))
-                                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
-                            )
-                        }
-
-                        if store.showRawOutput {
-                            Text(resultText)
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.90))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                        if task.phase == .needsAttention {
+                            Text(L("Approval", zh: "待确认"))
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(ConsolePalette.warning)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(ConsolePalette.warning.opacity(0.16)))
                         } else {
-                            ConsoleMarkdownView(
-                                markdown: cleanMarkdown,
-                                copiedCodeKey: store.copiedTextFeedback,
-                                onCopyCode: { code, key in
-                                    store.copyText(code, label: key)
-                                    store.showToast(L("Code snippet copied", zh: "代码片段已复制"))
-                                }
-                            )
-                        }
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(Color.black.opacity(0.30))
-                            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
-                    )
-                } else if !task.phase.isTerminal {
-                    runningProgressCard(task)
-                } else {
-                    Text(L("No detailed response was saved for this task.", zh: "该任务未保存详细输出正文。"))
-                        .font(.system(size: 12))
-                        .foregroundStyle(ConsolePalette.textMuted)
-                        .padding(14)
-                }
-
-                // Task prompt callout (collapsible when long so result stays front-and-center)
-                VStack(alignment: .leading, spacing: 6) {
-                    if isLongBrief {
-                        Button {
-                            store.isBriefExpanded.toggle()
-                        } label: {
-                            HStack {
-                                Text(L("Prompt", zh: "任务说明"))
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(ConsolePalette.textSecondary)
-                                Spacer()
-                                HStack(spacing: 4) {
-                                    Text(store.isBriefExpanded ? L("Collapse", zh: "收起") : L("Show full prompt", zh: "展开完整说明"))
-                                    Image(systemName: store.isBriefExpanded ? "chevron.up" : "chevron.down")
-                                        .font(.system(size: 9))
-                                }
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(ConsolePalette.cyanGlow)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .contentShape(Rectangle())
-                        .buttonStyle(.plain)
-                    } else {
-                        Text(L("Prompt", zh: "任务说明"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(ConsolePalette.textSecondary)
-                    }
-
-                    if isLongBrief && !store.isBriefExpanded {
-                        ConsoleInlineMarkdown.text(task.briefText, baseSize: 12, baseColor: ConsolePalette.textSecondary)
-                            .lineLimit(3)
-                            .textSelection(.enabled)
-                    } else {
-                        ConsoleMarkdownView(
-                            markdown: task.briefText,
-                            compact: true,
-                            copiedCodeKey: store.copiedTextFeedback,
-                            onCopyCode: { code, key in
-                                store.copyText(code, label: key)
-                                store.showToast(L("Code snippet copied", zh: "代码片段已复制"))
-                            }
-                        )
-                    }
-                }
-                .padding(13)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(ConsolePalette.cardFill)
-                        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
-                )
-            }
-            .padding(20)
-        }
-    }
-
-    private func runningProgressCard(_ task: TaskRecord) -> some View {
-        let rawEvents = store.selectedTaskDetail?.events ?? []
-        let progressEvents = rawEvents.filter { ev in
-            let t = ev.eventType.lowercased()
-            return t == "ctp.progress" || t == "ctp.milestone" || t == "ctp.blocked"
-        }
-        let latestPct: Int? = progressEvents
-            .compactMap { $0.payload?["pct"]?.intValue.map(Int.init) }
-            .last
-        let headline: String = {
-            if let summary = task.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
-                return ConsoleDisplayFormatter.cleanTitle(summary)
-            }
-            return L(
-                "Gemini is working (\(task.phase.displayLabel.lowercased()))… Results appear here automatically.",
-                zh: "Gemini 正在后台处理（\(task.phase.displayLabel)）…完成后结果将自动显示在此处。"
-            )
-        }()
-        let recentVisible = rawEvents
-            .map(ConsoleDisplayFormatter.friendlyEvent)
-            .filter { !$0.isInternal }
-            .suffix(3)
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.small)
-
-                Text(headline)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(ConsolePalette.textPrimary)
-                    .lineLimit(2)
-
-                Spacer(minLength: 8)
-
-                if let latestPct {
-                    Text("\(latestPct)%")
-                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(ConsolePalette.cyanGlow)
-                }
-            }
-
-            if let latestPct {
-                ProgressView(value: Double(max(0, min(100, latestPct))), total: 100.0)
-                    .progressViewStyle(.linear)
-                    .tint(ConsolePalette.cyanGlow)
-            }
-
-            if !recentVisible.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(Array(recentVisible.enumerated()), id: \.offset) { _, ev in
-                        HStack(spacing: 8) {
-                            Text(ConsoleDurationFormatter.shortTime(ev.ts))
+                            Text(elapsed)
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(ConsolePalette.textMuted)
-                                .frame(width: 56, alignment: .leading)
-
-                            Text(ev.badge)
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(ev.tint)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1.5)
-                                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(ev.tint.opacity(0.12)))
-
-                            Text(ev.message)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(ConsolePalette.textSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                                .monospacedDigit()
                         }
                     }
+
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(isSelected ? ConsolePalette.textSecondary : ConsolePalette.textMuted)
+                        .lineLimit(1)
                 }
-                .padding(.top, 2)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(ConsolePalette.rowSelected)
+                        .matchedGeometryEffect(id: "selectedTaskPill", in: railNamespace)
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(ConsolePalette.rowHover)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(ConsolePressButtonStyle())
+        .onHover { hovering in
+            withAnimation(ConsoleMotion.hover) {
+                store.hoveredTaskId = hovering ? task.taskId : (store.hoveredTaskId == task.taskId ? nil : store.hoveredTaskId)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .fill(ConsolePalette.cardFill)
-                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
-        )
+        .animation(ConsoleMotion.navGlide, value: store.selectedTaskId)
     }
 
-    private var timelineBody: some View {
-        let allMapped = (store.selectedTaskDetail?.events ?? []).map(ConsoleDisplayFormatter.friendlyEvent)
-        let hiddenCount = allMapped.filter { $0.isInternal }.count
-        let visibleEvents = store.showTechnicalTimeline ? allMapped : allMapped.filter { !$0.isInternal }
+    // MARK: - Right Main Canvas
 
-        return ScrollView {
-            if visibleEvents.isEmpty && hiddenCount == 0 {
-                VStack(spacing: 8) {
-                    Text(L("No activity recorded yet", zh: "暂无活动记录"))
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(ConsolePalette.textMuted)
+    @ViewBuilder
+    private var rightDetailOrComposer: some View {
+        ZStack {
+            if store.isComposingNewTask || store.selectedTaskRecord == nil {
+                inlineStudioComposer
+                    .id("composer")
+                    .transition(.opacity.combined(with: .offset(y: 6)))
+            } else if let task = store.selectedTaskRecord {
+                threadConversationCanvas(task)
+                    .id("thread_\(task.taskId)")
+                    .transition(.opacity.combined(with: .offset(y: 6)))
+            }
+        }
+        .animation(ConsoleMotion.page, value: store.selectedTaskId)
+        .animation(ConsoleMotion.page, value: store.isComposingNewTask)
+    }
+
+    // MARK: - Branch A: Inline Studio Composer (Zero Modal Popup)
+
+    private var inlineStudioComposer: some View {
+        let canSubmit = !draft.dir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.briefText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !draft.isSubmitting
+
+        return VStack(spacing: 0) {
+            // Subtle aligned top breadcrumb so bar lines up seamlessly with 44pt thread rail
+            HStack {
+                Text(L("New Thread", zh: "新任务"))
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textPrimary)
+                Spacer()
+                if !store.tasks.isEmpty, let first = store.tasks.first {
+                    Button(L("Back to Latest Thread", zh: "返回最近任务")) {
+                        store.selectTask(first.taskId)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ConsolePalette.textSecondary)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(30)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(visibleEvents.enumerated()), id: \.offset) { _, event in
-                        HStack(alignment: .top, spacing: 12) {
-                            Text(ConsoleDurationFormatter.shortTime(event.ts))
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundStyle(ConsolePalette.textMuted)
-                                .frame(width: 62, alignment: .leading)
+            }
+            .padding(.horizontal, 28)
+            .frame(height: 44)
 
-                            Text(event.badge)
-                                .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundStyle(event.tint)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2)
-                                .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(event.tint.opacity(0.12)))
+            ConsoleHairline()
 
-                            Text(event.message)
-                                .font(.system(size: 12))
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 18) {
+                    Spacer(minLength: 26)
+
+                    // Studio Hero Lockup
+                    VStack(spacing: 10) {
+                        Image(nsImage: CastorIconLoader.loadNSImage(preferredFileURL: store.onboardingViewModel.appBundleURL))
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: 34, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+
+                        Text(L("What should Gemini work on?", zh: "想让 Gemini 处理什么任务？"))
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(ConsolePalette.textPrimary)
+
+                        HStack(spacing: 6) {
+                            ConsoleAccountMonogram(
+                                label: store.profileDisplayName,
+                                status: "active",
+                                size: 17,
+                                avatarPath: store.activeAccountInfo?.avatarPath,
+                                colorSeed: store.activeAccountAlias
+                            )
+                            Text(store.profileDisplayName)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(ConsolePalette.textSecondary)
+                            if !store.availableConnectedFolders.isEmpty {
+                                Text("·")
+                                    .foregroundStyle(ConsolePalette.textMuted)
+                                Text(L("\(store.availableConnectedFolders.count) connected folders", zh: "\(store.availableConnectedFolders.count) 个已授权目录"))
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(ConsolePalette.textMuted)
+                            }
+                        }
+                    }
+
+                    // Unified Obsidian / Paper T3 Composer Card
+                    VStack(alignment: .leading, spacing: 0) {
+                        TextField(
+                            "",
+                            text: $draft.convTitle,
+                            prompt: Text(L("Optional thread title…", zh: "可选：简短任务标题…"))
+                        )
+                        .labelsHidden()
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(ConsolePalette.textPrimary)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 13)
+                        .padding(.bottom, 8)
+
+                        ConsoleHairline()
+                            .padding(.horizontal, 16)
+
+                        ZStack(alignment: .topLeading) {
+                            if draft.briefText.isEmpty {
+                                Text(L("Describe what Gemini should inspect, edit, or verify in the background…", zh: "描述你想让 Gemini 在后台排查、修改或验证的工作…"))
+                                    .font(.system(size: 13.5))
+                                    .foregroundStyle(ConsolePalette.textMuted)
+                                    .padding(.horizontal, 18)
+                                    .padding(.top, 12)
+                                    .allowsHitTesting(false)
+                            }
+
+                            TextEditor(text: $draft.briefText)
+                                .font(.system(size: 13.5))
                                 .foregroundStyle(ConsolePalette.textPrimary)
-                                .textSelection(.enabled)
+                                .scrollContentBackground(.hidden)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .focused($inlinePromptFocused)
+                                .frame(minHeight: 118, maxHeight: 200)
+                        }
 
-                            Spacer()
+                        if let err = draft.submitError, !err.isEmpty {
+                            Text(err)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ConsolePalette.danger)
+                                .padding(.horizontal, 16)
+                                .padding(.bottom, 8)
+                        } else if let mount = draft.mountResolution, mount.folderMode == "unconnected", !draft.dir.isEmpty {
+                            HStack(spacing: 5) {
+                                Image(systemName: "info.circle")
+                                    .font(.system(size: 11))
+                                Text(L("Folder not connected in Gemini yet — Gemini will ask once to approve.", zh: "该目录尚未连接至 Gemini，运行时将请求一次授权确认。"))
+                                    .font(.system(size: 11))
+                            }
+                            .foregroundStyle(ConsolePalette.warning)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 8)
+                        }
+
+                        ConsoleHairline()
+
+                        HStack(spacing: 7) {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 6) {
+                                    folderChip
+                                    accountChip
+                                    modelChip
+                                    timeoutChip
+                                    autoCleanChip
+                                }
+                            }
+
+                            Button {
+                                store.submitNewTask()
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(canSubmit ? ConsolePalette.ctaBackground : ConsolePalette.controlFill)
+                                        .frame(width: 28, height: 28)
+                                    Image(systemName: draft.isSubmitting ? "hourglass" : "arrow.up")
+                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .foregroundStyle(canSubmit ? ConsolePalette.ctaForeground : ConsolePalette.textMuted)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canSubmit)
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .help(L("Start Task (⌘↩)", zh: "启动任务 (⌘↩)"))
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(ConsolePalette.cardFill)
-                                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 0.75))
+                    }
+                    .frame(maxWidth: 640)
+                    .background(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .fill(ConsolePalette.elevatedSurface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                    .strokeBorder(ConsolePalette.controlBorder, lineWidth: 0.75)
+                            )
+                            .shadow(
+                                color: Color.black.opacity(colorScheme == .dark ? 0.36 : 0.06),
+                                radius: 14,
+                                y: 5
+                            )
+                    )
+
+                    // Starter Prompt Pills
+                    HStack(spacing: 8) {
+                        starterPill(
+                            L("Audit startup hotspots", zh: "排查冷启动与性能瓶颈"),
+                            prompt: L("Profile cold startup and identify the top performance hotspots with actionable fixes.", zh: "排查项目启动与运行时性能瓶颈，给出具体可落地的优化方案。")
+                        )
+                        starterPill(
+                            L("Review uncommitted git diff", zh: "审查未提交的 Git 改动"),
+                            prompt: L("Review the current uncommitted git diff for bugs, edge cases, and missing tests.", zh: "审查当前未提交的 Git 变更，重点检查边界条件、潜在 Bug 与测试缺口。")
+                        )
+                        starterPill(
+                            L("Add missing unit tests", zh: "补充关键模块单元测试"),
+                            prompt: L("Inspect untested edge cases in the core module and add focused unit tests.", zh: "排查核心模块未覆盖的异常分支，并补充结构清晰的单元测试。")
                         )
                     }
+                    .frame(maxWidth: 640)
 
-                    if hiddenCount > 0 {
-                        Button {
-                            store.showTechnicalTimeline.toggle()
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: store.showTechnicalTimeline ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 9.5))
-                                Text(store.showTechnicalTimeline
-                                     ? L("Hide internal steps", zh: "隐藏内部同步步骤")
-                                     : L("Show \(hiddenCount) internal step\(hiddenCount == 1 ? "" : "s")", zh: "展开 \(hiddenCount) 条内部同步步骤"))
-                            }
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(ConsolePalette.textMuted)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.001)))
-                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    HStack(spacing: 12) {
+                        HStack(spacing: 4) {
+                            ConsoleKbdCap("⌘↩")
+                            Text(L("Dispatch", zh: "立即派发"))
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .buttonStyle(.plain)
+                        HStack(spacing: 4) {
+                            ConsoleKbdCap("⌘K")
+                            Text(L("Quick Jump", zh: "快速跳转"))
+                        }
                     }
+                    .font(.system(size: 11))
+                    .foregroundStyle(ConsolePalette.textMuted)
+
+                    Spacer(minLength: 30)
                 }
-                .padding(20)
+                .padding(.horizontal, 32)
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .onAppear {
+            if draft.dir.isEmpty, let first = store.availableConnectedFolders.first {
+                draft.dir = first
+                store.resolveDraftMount()
             }
         }
     }
 
-    // MARK: - Adaptive Guide / Follow-up Composer Bar
+    private func starterPill(_ label: String, prompt: String) -> some View {
+        Button {
+            draft.briefText = prompt
+            inlinePromptFocused = true
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10))
+                    .foregroundStyle(ConsolePalette.accent)
+                Text(label)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(
+                Capsule()
+                    .fill(ConsolePalette.subsurface.opacity(0.75))
+                    .overlay(Capsule().strokeBorder(ConsolePalette.hairline, lineWidth: 0.5))
+            )
+        }
+        .buttonStyle(ConsolePressButtonStyle())
+    }
+
+    // MARK: - Composer Chips
+
+    private var folderChip: some View {
+        let folders = store.availableConnectedFolders
+        let folderLabel = draft.dir.isEmpty
+            ? L("Select folder", zh: "选择目录")
+            : ConsolePathFormatter.shortName(draft.dir)
+
+        return Menu {
+            if !folders.isEmpty {
+                Section(L("Connected Folders", zh: "已连接目录")) {
+                    ForEach(folders, id: \.self) { folder in
+                        Button {
+                            draft.dir = folder
+                            store.resolveDraftMount()
+                        } label: {
+                            if draft.dir == folder {
+                                Label(ConsolePathFormatter.tilde(folder), systemImage: "checkmark")
+                            } else {
+                                Text(ConsolePathFormatter.tilde(folder))
+                            }
+                        }
+                    }
+                }
+                Divider()
+            }
+            Button(L("Choose Folder…", zh: "浏览目录…")) {
+                store.chooseDirectoryWithPanel()
+            }
+        } label: {
+            ConsoleFlatMenuChip(icon: "folder", label: folderLabel)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(draft.dir.isEmpty ? L("Workspace Folder", zh: "工作目录") : ConsolePathFormatter.tilde(draft.dir))
+    }
+
+    private var accountChip: some View {
+        let accounts = store.accountsList?.accounts ?? []
+        let matched = store.matchedAccountRoute(for: draft.dir)
+        let label: String = {
+            if draft.account == "auto" {
+                if let matched {
+                    return L("Auto → \(store.displayName(for: matched.accountAlias))", zh: "自动 → \(store.displayName(for: matched.accountAlias))")
+                }
+                return L("Auto", zh: "自动账号")
+            }
+            return store.displayName(for: draft.account)
+        }()
+
+        return Menu {
+            Button {
+                draft.account = "auto"
+            } label: {
+                let text = matched.map {
+                    L("Auto (Route: \(store.displayName(for: $0.accountAlias)))", zh: "自动（路由：\(store.displayName(for: $0.accountAlias))）")
+                } ?? L("Auto (Route / Active)", zh: "自动（路由/当前）")
+                if draft.account == "auto" {
+                    Label(text, systemImage: "checkmark")
+                } else {
+                    Text(text)
+                }
+            }
+            if !accounts.isEmpty {
+                Divider()
+                ForEach(accounts, id: \.alias) { acct in
+                    Button {
+                        draft.account = acct.alias
+                    } label: {
+                        let name = store.displayName(for: acct.alias)
+                        if draft.account == acct.alias {
+                            Label(name, systemImage: "checkmark")
+                        } else {
+                            Text(name)
+                        }
+                    }
+                }
+            }
+        } label: {
+            ConsoleFlatMenuChip(icon: "person", label: label)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private var modelChip: some View {
+        let currentClean = ConsoleDisplayFormatter.cleanModelName(store.currentGeminiModel)
+        let selectedClean = ConsoleDisplayFormatter.cleanModelName(draft.model)
+        let label = selectedClean ?? (currentClean.map { L("Default (\($0))", zh: "默认 (\($0))") } ?? L("Model", zh: "模型"))
+
+        return Menu {
+            Button {
+                draft.model = ""
+            } label: {
+                if draft.model.isEmpty {
+                    Label(L("Use Gemini Default", zh: "使用 Gemini 默认模型"), systemImage: "checkmark")
+                } else {
+                    Text(L("Use Gemini Default", zh: "使用 Gemini 默认模型"))
+                }
+            }
+            Divider()
+            ForEach(store.availableModels, id: \.self) { m in
+                let display = ConsoleDisplayFormatter.cleanModelName(m) ?? m
+                Button {
+                    draft.model = m
+                } label: {
+                    if draft.model == m {
+                        Label(display, systemImage: "checkmark")
+                    } else {
+                        Text(display)
+                    }
+                }
+            }
+            Divider()
+            Button(L("Refresh Models", zh: "刷新模型列表")) {
+                store.refreshAvailableModels(forceRefresh: true)
+            }
+        } label: {
+            ConsoleFlatMenuChip(icon: "cpu", label: label)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private var timeoutChip: some View {
+        Menu {
+            ForEach([5, 15, 30, 60, 120], id: \.self) { mins in
+                Button {
+                    draft.timeoutMinutes = mins
+                } label: {
+                    let title = "\(mins) \(L("min", zh: "分钟"))"
+                    if draft.timeoutMinutes == mins {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+        } label: {
+            ConsoleFlatMenuChip(icon: "clock", label: "\(draft.timeoutMinutes)m")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+    }
+
+    private var autoCleanChip: some View {
+        Button {
+            draft.ephemeral.toggle()
+        } label: {
+            ConsoleFlatMenuChip(
+                icon: nil,
+                label: L("Auto-clean", zh: "自动清理"),
+                accentDot: draft.ephemeral ? ConsolePalette.accent : ConsolePalette.textMuted,
+                hasChevron: false
+            )
+        }
+        .buttonStyle(ConsolePressButtonStyle())
+    }
+
+    // MARK: - Branch B: T3 Conversation Stream
+
+    private func threadConversationCanvas(_ task: TaskRecord) -> some View {
+        let detail = (store.selectedTaskDetail?.task.taskId == task.taskId) ? store.selectedTaskDetail : nil
+        let rawResult = detail?.resultText?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folderName = ConsolePathFormatter.shortName(task.projectDir)
+        let rawTitle = (task.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? task.convTitle!
+            : task.briefText
+        let title = ConsoleDisplayFormatter.cleanTitle(rawTitle)
+
+        return VStack(alignment: .leading, spacing: 0) {
+            // T3 Breadcrumb Header (44pt)
+            HStack(spacing: 8) {
+                projectBadge(folderName)
+                Text(folderName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                    .lineLimit(1)
+                Text("/")
+                    .foregroundStyle(ConsolePalette.textMuted)
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ConsolePalette.textPrimary)
+                    .lineLimit(1)
+
+                Spacer(minLength: 10)
+
+                if let rawResult, !rawResult.isEmpty {
+                    Button {
+                        store.showRawOutput.toggle()
+                    } label: {
+                        Text(L("Raw", zh: "原文"))
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(store.showRawOutput ? ConsolePalette.textPrimary : ConsolePalette.textMuted)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(store.showRawOutput ? ConsolePalette.rowSelected : Color.clear)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !task.phase.isTerminal {
+                    ConsoleToolbarIconButton(
+                        systemName: "stop.circle",
+                        help: L("Cancel Task", zh: "取消任务"),
+                        tint: ConsolePalette.danger
+                    ) {
+                        store.cancelSelectedTask()
+                    }
+                }
+
+                if let rawResult, !rawResult.isEmpty {
+                    let copied = store.copiedTextFeedback == "result_\(task.taskId)"
+                    ConsoleToolbarIconButton(
+                        systemName: copied ? "checkmark" : "doc.on.doc",
+                        help: L("Copy Output", zh: "复制结果"),
+                        tint: copied ? ConsolePalette.success : ConsolePalette.textSecondary
+                    ) {
+                        store.copyText(rawResult, label: "result_\(task.taskId)")
+                    }
+                }
+
+                if task.phase.isTerminal {
+                    ConsoleToolbarIconButton(
+                        systemName: "arrow.clockwise",
+                        help: L("Run Again", zh: "重新运行")
+                    ) {
+                        store.prefillRunAgain(from: task)
+                    }
+                }
+
+                ConsoleToolbarIconButton(
+                    systemName: "folder",
+                    help: L("Reveal Workspace in Finder", zh: "在访达中打开目录")
+                ) {
+                    store.revealPath(task.projectDir)
+                }
+            }
+            .padding(.horizontal, 28)
+            .frame(height: 44)
+
+            ConsoleHairline()
+
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: 16) {
+                    userPromptBubble(task)
+
+                    activityAccordion(task: task, events: detail?.events ?? [])
+
+                    if let pending = detail?.pendingConfirmation {
+                        approvalCard(pending: pending)
+                    }
+
+                    outputStreamSection(task: task, detail: detail, rawResult: rawResult)
+                }
+                .frame(maxWidth: 740, alignment: .leading)
+                .padding(.horizontal, 32)
+                .padding(.vertical, 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if task.phase.isTerminal || task.convId != nil {
+                ConsoleHairline()
+                followUpDock(task: task)
+            }
+        }
+    }
+
+    private func userPromptBubble(_ task: TaskRecord) -> some View {
+        let brief = task.briefText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelLabel = ConsoleDisplayFormatter.cleanModelName(task.model)
+        let hasMultiAccounts = (store.accountsList?.accounts.count ?? 0) > 1
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(brief)
+                .font(.system(size: 13.5))
+                .foregroundStyle(ConsolePalette.textPrimary)
+                .lineLimit(store.isBriefExpanded ? nil : 4)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 6) {
+                ConsoleTaskStatusIcon(phase: task.phase, size: 11)
+                Text(task.phase.displayLabel)
+                    .fontWeight(.medium)
+                    .foregroundStyle(task.phase.badgeColor)
+                if hasMultiAccounts, !task.accountAlias.isEmpty {
+                    Text("·").foregroundStyle(ConsolePalette.textMuted)
+                    Text(store.displayName(for: task.accountAlias))
+                }
+                if let modelLabel {
+                    Text("·").foregroundStyle(ConsolePalette.textMuted)
+                    Text(modelLabel)
+                }
+                Text("·").foregroundStyle(ConsolePalette.textMuted)
+                Text(ConsoleDurationFormatter.shortTime(task.createdAt))
+                    .font(.system(size: 11, design: .monospaced))
+                    .monospacedDigit()
+
+                if brief.count > 160 || brief.contains("\n") {
+                    Spacer()
+                    Button(store.isBriefExpanded ? L("Collapse", zh: "收起") : L("Expand", zh: "展开")) {
+                        store.isBriefExpanded.toggle()
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ConsolePalette.accent)
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(ConsolePalette.textMuted)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(ConsolePalette.elevatedSurface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(ConsolePalette.controlBorder, lineWidth: 0.6)
+                )
+        )
+    }
+
+    private func activityAccordion(task: TaskRecord, events: [TaskEventRecord]) -> some View {
+        let elapsed = ConsoleDurationFormatter.elapsed(from: task.createdAt, to: task.finishedAt)
+        let mapped = events.map { ConsoleDisplayFormatter.friendlyEvent($0) }
+        let visible = mapped.filter { store.showTechnicalTimeline || !$0.isInternal }
+        let count = max(visible.count, events.count)
+
+        let summaryText: String = {
+            if !task.phase.isTerminal {
+                return count > 0
+                    ? L("Working for \(elapsed) · \(count) steps", zh: "正在执行 \(elapsed) · \(count) 步")
+                    : L("Working for \(elapsed)…", zh: "正在执行 \(elapsed)…")
+            }
+            return count > 0
+                ? L("Worked for \(elapsed) · \(count) steps", zh: "用时 \(elapsed) · 共 \(count) 步")
+                : L("Worked for \(elapsed)", zh: "用时 \(elapsed)")
+        }()
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(ConsoleMotion.unroll) {
+                    store.showActivityDrawer.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if !task.phase.isTerminal {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                    Text(summaryText)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ConsolePalette.textSecondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(ConsolePalette.textMuted)
+                        .rotationEffect(.degrees(store.showActivityDrawer ? 90 : 0))
+                        .animation(ConsoleMotion.unroll, value: store.showActivityDrawer)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if store.showActivityDrawer {
+                VStack(alignment: .leading, spacing: 0) {
+                    if visible.isEmpty {
+                        Text(L("No activity events recorded yet.", zh: "暂无活动日志。"))
+                            .font(.system(size: 12))
+                            .foregroundStyle(ConsolePalette.textMuted)
+                            .padding(12)
+                    } else {
+                        ForEach(Array(visible.enumerated()), id: \.offset) { idx, item in
+                            HStack(alignment: .top, spacing: 10) {
+                                Text(ConsoleDurationFormatter.shortTime(item.ts))
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(ConsolePalette.textMuted)
+                                    .monospacedDigit()
+                                    .frame(width: 56, alignment: .leading)
+
+                                Circle()
+                                    .fill(item.tint)
+                                    .frame(width: 5.5, height: 5.5)
+                                    .padding(.top, 5)
+
+                                Text(item.badge)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(item.tint)
+
+                                Text(item.message)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(ConsolePalette.textSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+
+                            if idx + 1 < visible.count {
+                                ConsoleHairline()
+                            }
+                        }
+                    }
+
+                    if mapped.contains(where: \.isInternal) {
+                        ConsoleHairline()
+                        Button(
+                            store.showTechnicalTimeline
+                                ? L("Hide internal sync steps", zh: "隐藏内部同步步骤")
+                                : L("Show internal sync steps", zh: "显示内部同步步骤")
+                        ) {
+                            store.showTechnicalTimeline.toggle()
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11))
+                        .foregroundStyle(ConsolePalette.textMuted)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(ConsolePalette.subsurface.opacity(0.65))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(ConsolePalette.hairline, lineWidth: 0.5)
+                        )
+                )
+                .transition(
+                    .opacity
+                        .combined(with: .move(edge: .top))
+                        .combined(with: .scale(scale: 0.98, anchor: .top))
+                )
+            }
+        }
+        .clipped()
+        .animation(ConsoleMotion.unroll, value: store.showActivityDrawer)
+    }
+
+    private func approvalCard(pending: PendingConfirmation) -> some View {
+        let extraButtons = pending.buttons.filter { btn in
+            let low = btn.lowercased()
+            let isRedundantCancel = pending.options.contains("deny") && (low == "cancel" || low == "取消")
+            return !isRedundantCancel
+                && !low.contains("allow") && !low.contains("always") && !low.contains("deny")
+                && !low.contains("允许") && !low.contains("始终") && !low.contains("拒绝")
+        }
+        let pathEntries = pending.paths
+            .sorted(by: { $0.key < $1.key })
+            .map { key, value in
+                value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? key
+                    : ConsolePathFormatter.tilde(value)
+            }
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ConsolePalette.warning)
+                Text(L("APPROVAL NEEDED", zh: "需要操作确认"))
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.5)
+                    .foregroundStyle(ConsolePalette.warning)
+            }
+
+            Text(pending.title.isEmpty ? L("Confirmation Required", zh: "需要确认操作") : pending.title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(ConsolePalette.textPrimary)
+
+            if !pending.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text(pending.body)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+
+            if !pathEntries.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(pathEntries, id: \.self) { entry in
+                        Text(entry)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(ConsolePalette.textPrimary)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(ConsolePalette.subsurface)
+                )
+            }
+
+            HStack(spacing: 8) {
+                if pending.options.contains("allow") {
+                    ConsoleActionButton(
+                        L("Allow Once", zh: "本次允许"),
+                        icon: "checkmark",
+                        style: .confirm,
+                        compact: true,
+                        disabled: store.isRespondingConfirmation
+                    ) {
+                        store.respondToSelectedConfirmation(choice: "allow")
+                    }
+                }
+
+                if pending.options.contains("always") {
+                    ConsoleActionButton(
+                        L("Always Allow", zh: "始终允许"),
+                        icon: "checkmark.shield",
+                        style: .secondary,
+                        compact: true,
+                        disabled: store.isRespondingConfirmation
+                    ) {
+                        store.respondToSelectedConfirmation(choice: "always")
+                    }
+                }
+
+                ForEach(extraButtons, id: \.self) { label in
+                    ConsoleActionButton(
+                        label,
+                        style: .secondary,
+                        compact: true,
+                        disabled: store.isRespondingConfirmation
+                    ) {
+                        store.respondToSelectedConfirmation(choice: label)
+                    }
+                }
+
+                if pending.options.contains("deny") {
+                    Button {
+                        store.respondToSelectedConfirmation(choice: "deny")
+                    } label: {
+                        Text(L("Deny", zh: "拒绝"))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(ConsolePalette.danger)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4.5)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.isRespondingConfirmation)
+                }
+
+                if store.isRespondingConfirmation {
+                    ProgressView().controlSize(.small)
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(ConsolePalette.warning.opacity(colorScheme == .dark ? 0.08 : 0.05))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(ConsolePalette.warning.opacity(0.32), lineWidth: 0.75)
+                )
+        )
+    }
 
     @ViewBuilder
-    private func detailComposerBar(_ task: TaskRecord) -> some View {
-        let isRunning = !task.phase.isTerminal
-        let canFollowup = task.phase.isTerminal && task.convId != nil && !task.ephemeral
-
-        if isRunning || canFollowup {
-            HStack(spacing: 10) {
-                Text(isRunning ? L("Guide", zh: "实时纠偏") : L("Follow-up", zh: "继续追问"))
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundStyle(isRunning ? ConsolePalette.amber : ConsolePalette.cyanGlow)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
+    private func outputStreamSection(task: TaskRecord, detail: TaskDetailResult?, rawResult: String?) -> some View {
+        if let rawResult, !rawResult.isEmpty {
+            let cleaned = ConsoleDisplayFormatter.cleanMarkdownResult(rawResult)
+            if store.showRawOutput {
+                Text(rawResult)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(ConsolePalette.textPrimary)
+                    .textSelection(.enabled)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .fill((isRunning ? ConsolePalette.amber : ConsolePalette.cyanGlow).opacity(0.14))
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(ConsolePalette.codeBlockBg)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(ConsolePalette.hairline, lineWidth: 0.5)
+                            )
                     )
-
-                TextField(
-                    isRunning
-                        ? L("Send guidance while Gemini is working…", zh: "在 Gemini 执行期间发送纠偏或补充指令…")
-                        : L("Ask a follow-up question in this chat…", zh: "在当前会话中继续追问…"),
-                    text: $store.composerText
+            } else {
+                ConsoleMarkdownView(
+                    markdown: cleaned.isEmpty ? rawResult : cleaned,
+                    copiedCodeKey: store.copiedTextFeedback,
+                    onCopyCode: { code, key in
+                        store.copyText(code, label: key)
+                    }
                 )
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .foregroundStyle(ConsolePalette.textPrimary)
-                .onSubmit {
-                    store.sendComposerAction()
-                }
-
-                let canSend = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isSendingComposer
-                ConsoleActionButton(
-                    store.isSendingComposer ? L("Sending...", zh: "发送中...") : L("Send", zh: "发送"),
-                    icon: "paperplane.fill",
-                    style: .primary,
-                    compact: true,
-                    disabled: !canSend
-                ) {
-                    store.sendComposerAction()
-                }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(Color.black.opacity(0.22))
+        } else if let err = task.error {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(ConsolePalette.danger)
+                    Text(ConsoleDisplayFormatter.friendlyErrorTitle(err.code))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ConsolePalette.textPrimary)
+                }
+                Text(err.message)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ConsolePalette.textSecondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(ConsolePalette.danger.opacity(colorScheme == .dark ? 0.09 : 0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(ConsolePalette.danger.opacity(0.28), lineWidth: 0.75)
+                    )
+            )
+        } else if detail?.pendingConfirmation != nil {
+            EmptyView()
+        } else if let summary = task.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            ConsoleMarkdownView(markdown: summary)
         } else {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 12))
-                    .foregroundStyle(ConsolePalette.textMuted)
-                Text(task.ephemeral
-                     ? L("Gemini chat was automatically cleaned up after finishing.", zh: "任务完成后已自动删除对应的 Gemini 临时会话。")
-                     : L("This task has finished. Run it again to start a fresh chat.", zh: "该任务已结束，点击「重新运行」可发起新会话。"))
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(ConsolePalette.textMuted)
-                Spacer()
-                ConsoleActionButton(L("Run Again", zh: "重新运行"), icon: "arrow.clockwise", style: .glass, compact: true) {
-                    store.prefillRunAgain(from: task)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(Color.black.opacity(0.18))
+            Text(
+                task.phase.isTerminal
+                    ? L("No output recorded for this task.", zh: "该任务未记录输出内容。")
+                    : L("Streaming progress from Gemini in the background…", zh: "正在后台同步 Gemini 任务输出…")
+            )
+            .font(.system(size: 12.5))
+            .foregroundStyle(ConsolePalette.textMuted)
+            .padding(.top, 4)
         }
+    }
+
+    private func followUpDock(task: TaskRecord) -> some View {
+        let placeholder = task.phase.isTerminal
+            ? L("Ask follow-up in this thread…", zh: "在当前线程继续追问…")
+            : L("Send mid-run guidance…", zh: "发送运行中补充说明…")
+        let canSend = !store.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !store.isSendingComposer
+
+        return HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                TextField(placeholder, text: $store.composerText, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13))
+                    .lineLimit(1...4)
+                    .onSubmit {
+                        if canSend {
+                            store.sendComposerAction()
+                        }
+                    }
+
+                Button {
+                    store.sendComposerAction()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(canSend ? ConsolePalette.ctaBackground : ConsolePalette.controlFill)
+                            .frame(width: 26, height: 26)
+                        Image(systemName: store.isSendingComposer ? "hourglass" : "arrow.up")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(canSend ? ConsolePalette.ctaForeground : ConsolePalette.textMuted)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(!canSend)
+                .help(L("Send (↩)", zh: "发送 (↩)"))
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(ConsolePalette.elevatedSurface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .strokeBorder(ConsolePalette.controlBorder, lineWidth: 0.75)
+                    )
+            )
+            .frame(maxWidth: 740, alignment: .leading)
+        }
+        .padding(.horizontal, 32)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ConsolePalette.detailCanvas)
     }
 }

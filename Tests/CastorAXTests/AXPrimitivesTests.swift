@@ -201,4 +201,49 @@ struct AXPrimitivesTests {
             allConnected: uniqueConnected
         ))
     }
+
+    @Test("Sidebar scroll targets, pinned-safe new conversation detection, and EN/ZH folder access regex")
+    func sidebarScrollPinnedDetectionAndFolderAccessNames() {
+        let targetsFromZero = AXPrimitives.sidebarScrollTargets(from: 0.0)
+        #expect(!targetsFromZero.isEmpty)
+        #expect(targetsFromZero.allSatisfy { $0 > 0.0 && $0 <= 1.0 })
+        #expect(targetsFromZero.contains(1.0))
+
+        let targetsNearEnd = AXPrimitives.sidebarScrollTargets(from: 0.9)
+        #expect(targetsNearEnd.first ?? 0 > 0.9)
+        #expect(targetsNearEnd.contains(1.0))
+        #expect(targetsNearEnd.contains(0.0)) // wraps back from top toward origPos
+
+        // Pinned chat sits at index 0 cleanly ignored because only selected && !beforeIds.contains matches
+        let before: Set<String> = ["pinned_0", "old_1"]
+        let afterRows: [(id: String, selected: Bool)] = [
+            (id: "pinned_0", selected: false),
+            (id: "old_1", selected: false),
+            (id: "new_2", selected: true),
+        ]
+        #expect(AXPrimitives.pickNewConversationId(afterRows, beforeIds: before) == "new_2")
+
+        // Even if a pre-existing chat stays selected, never misidentify it as newly created
+        let staleRows: [(id: String, selected: Bool)] = [
+            (id: "pinned_0", selected: true),
+            (id: "old_1", selected: false),
+        ]
+        #expect(AXPrimitives.pickNewConversationId(staleRows, beforeIds: before) == nil)
+
+        // Folder access regex EN & ZH
+        #expect(AXPrimitives.folderAccessNames("Allow access to castor?") == ["castor"])
+        #expect(AXPrimitives.folderAccessNames("Allow access to \"alpha\" and beta?") == ["alpha", "beta"])
+        #expect(AXPrimitives.folderAccessNames("允许访问 “castor” 吗？") == ["castor"])
+        #expect(AXPrimitives.folderAccessNames("要允许访问 castor 和 repo？") == ["castor", "repo"])
+        #expect(AXPrimitives.folderAccessNames("Run shell command ls?") == nil)
+    }
+
+    @Test("Permission tier detection maps macOS 27.3+, 27.0-27.2, and <=26 accurately")
+    func permissionTierDetection() {
+        #expect(AXPrimitives.currentPermissionTier(version: OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)) == .macOS27_3Plus)
+        #expect(AXPrimitives.currentPermissionTier(version: OperatingSystemVersion(majorVersion: 28, minorVersion: 0, patchVersion: 0)) == .macOS27_3Plus)
+        #expect(AXPrimitives.currentPermissionTier(version: OperatingSystemVersion(majorVersion: 27, minorVersion: 2, patchVersion: 1)) == .macOS27_0To27_2)
+        #expect(AXPrimitives.currentPermissionTier(version: OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0)) == .macOS27_0To27_2)
+        #expect(AXPrimitives.currentPermissionTier(version: OperatingSystemVersion(majorVersion: 26, minorVersion: 4, patchVersion: 0)) == .legacyMacOS26OrEarlier)
+    }
 }

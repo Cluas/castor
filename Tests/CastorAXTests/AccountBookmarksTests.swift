@@ -266,4 +266,70 @@ struct AccountBookmarksTests {
             authorizedFolders: ["/tmp"]
         ))
     }
+
+    @Test("parseAccountConfig decodes field 4 active alias and repeated field 6 stored aliases")
+    func parseMultiAccountConfigAndResolveAllFolders() throws {
+        func pbVarint(_ v: UInt64) -> [UInt8] {
+            var n = v
+            var out: [UInt8] = []
+            while true {
+                let b = UInt8(n & 0x7F)
+                n >>= 7
+                if n == 0 {
+                    out.append(b)
+                    return out
+                }
+                out.append(b | 0x80)
+            }
+        }
+        func pbLen(_ field: UInt64, _ payload: [UInt8]) -> [UInt8] {
+            pbVarint((field << 3) | 2) + pbVarint(UInt64(payload.count)) + payload
+        }
+        let u1Entry = pbLen(1, Array("user1".utf8)) + [0x10, 0x02]
+        let u2Entry = pbLen(1, Array("user2".utf8)) + [0x10, 0x01]
+        let u3Entry = pbLen(1, Array("user3".utf8)) + [0x10, 0x01]
+        let raw = Data(
+            pbLen(4, Array("user2".utf8)) +
+            pbLen(6, u1Entry) +
+            pbLen(6, u2Entry) +
+            pbLen(6, u3Entry)
+        )
+
+        let parsed = AccountBookmarks.parseAccountConfig(from: raw)
+        #expect(parsed.activeAlias == "user2")
+        #expect(parsed.storedAliases == ["user1", "user2", "user3"])
+        #expect(AccountBookmarks.parseActiveUserAlias(from: raw) == "user2")
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("castor-acct-bms-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let cfgURL = tempDir.appendingPathComponent("account_config")
+        try raw.write(to: cfgURL)
+
+        let f1 = tempDir.appendingPathComponent("repo_u1", isDirectory: true)
+        let f2 = tempDir.appendingPathComponent("repo_u2", isDirectory: true)
+        try FileManager.default.createDirectory(at: f1, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: f2, withIntermediateDirectories: true)
+
+        let b1 = try f1.bookmarkData()
+        let b2 = try f2.bookmarkData()
+        let plistURL = tempDir.appendingPathComponent("test.plist")
+        let plistDict: NSDictionary = [
+            "user1_connected_folders_bookmarks": ["A": b1],
+            "user2_connected_folders_bookmarks": ["B": b2],
+        ]
+        #expect(plistDict.write(to: plistURL, atomically: true))
+
+        let env = [
+            GeminiConstants.envPlistOverride: plistURL.path,
+            GeminiConstants.envAccountConfigOverride: cfgURL.path,
+        ]
+        #expect(AccountBookmarks.resolveStoredUserAliases(environment: env) == ["user1", "user2", "user3"])
+        let all = AccountBookmarks.readAllAccountConnectedFolders(environment: env)
+        #expect(all["user1"] == [CastorPaths.canonicalPath(f1.path)])
+        #expect(all["user2"] == [CastorPaths.canonicalPath(f2.path)])
+        #expect(all["user3"] == [])
+    }
 }

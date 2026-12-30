@@ -11,6 +11,7 @@ public final class OnboardingViewModel: ObservableObject {
     @Published public var currentStep: Int
     @Published public var isDraggingApp: Bool = false
     @Published public var tccTrusted: Bool
+    @Published public var permissionTier: AXPrimitives.AccessibilityPermissionTier
     @Published public var geminiInstalled: Bool = false
     @Published public var geminiRunning: Bool = false
     @Published public var activeUserAlias: String?
@@ -33,6 +34,7 @@ public final class OnboardingViewModel: ObservableObject {
     @Published public var tccResetFailed: Bool = false
     @Published public var languagePreference: AppLanguagePreference = CastorLocalization.preference
     @Published public var appLanguage: AppLanguage = CastorLocalization.language
+    @Published public var themeRevision: Int = 0
     @Published public var isAppActive: Bool = true
 
     public let appBundleURL: URL
@@ -52,6 +54,7 @@ public final class OnboardingViewModel: ObservableObject {
     private var appResignObserver: NSObjectProtocol?
     private var tccDistributedObserver: NSObjectProtocol?
     private var languageObserver: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
 
     public var profileDisplayName: String {
         let _ = appLanguage
@@ -73,11 +76,27 @@ public final class OnboardingViewModel: ObservableObject {
     }
 
     public init(initialStep: Int = 0, isSnapshot: Bool = false) {
-        let trusted = AXIsProcessTrusted()
+        let trusted = AXPrimitives.checkAccessibilityTrustedForGemini()
         let clampedStep = max(0, min(1, initialStep))
         self.currentStep = (isSnapshot || trusted) ? clampedStep : 0
         self.isSnapshot = isSnapshot
         self.tccTrusted = trusted
+        if isSnapshot, let envTier = ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_OS_TIER"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() {
+            switch envTier {
+            case "27.3", "27.3+", "macos27.3", "macos27_3plus":
+                self.permissionTier = .macOS27_3Plus
+            case "27", "27.0", "27.1", "27.2", "macos27":
+                self.permissionTier = .macOS27_0To27_2
+            case "26", "legacy", "macos26":
+                self.permissionTier = .legacyMacOS26OrEarlier
+            default:
+                self.permissionTier = AXPrimitives.currentPermissionTier()
+            }
+        } else {
+            self.permissionTier = AXPrimitives.currentPermissionTier()
+        }
         self.bundleIdentifier = Bundle.main.bundleIdentifier ?? "dev.castor.app"
 
         let fm = FileManager.default
@@ -120,7 +139,7 @@ public final class OnboardingViewModel: ObservableObject {
     }
 
     public func updateTCCStatus() {
-        let nowTrusted = AXIsProcessTrusted()
+        let nowTrusted = AXPrimitives.checkAccessibilityTrustedForGemini()
         let wasTrusted = tccTrusted
         if nowTrusted != tccTrusted {
             tccTrusted = nowTrusted
@@ -209,6 +228,18 @@ public final class OnboardingViewModel: ObservableObject {
                 }
             }
         }
+
+        if themeObserver == nil {
+            themeObserver = NotificationCenter.default.addObserver(
+                forName: CastorTheme.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.themeRevision &+= 1
+                }
+            }
+        }
     }
 
     public func stopPolling() {
@@ -230,6 +261,10 @@ public final class OnboardingViewModel: ObservableObject {
             NotificationCenter.default.removeObserver(obs)
             languageObserver = nil
         }
+        if let obs = themeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            themeObserver = nil
+        }
     }
 
     public func syncLanguage() {
@@ -243,7 +278,7 @@ public final class OnboardingViewModel: ObservableObject {
     }
 
     public func refreshSystemState() {
-        let trusted = AXIsProcessTrusted()
+        let trusted = AXPrimitives.checkAccessibilityTrustedForGemini()
         let installed = SystemWatchdog.isGeminiInstalled()
         let running = SystemWatchdog.runningGeminiPID() != nil
         let alias = AccountBookmarks.resolveActiveUserAlias()
@@ -271,7 +306,7 @@ public final class OnboardingViewModel: ObservableObject {
             guard let self else { return }
             self.isRefreshingSystemState = false
             self.applySystemState(
-                tccTrusted: AXIsProcessTrusted(),
+                tccTrusted: AXPrimitives.checkAccessibilityTrustedForGemini(),
                 geminiInstalled: snapshot.0,
                 geminiRunning: snapshot.1,
                 activeUserAlias: snapshot.2,
@@ -322,6 +357,7 @@ public final class OnboardingViewModel: ObservableObject {
 
     public func openAccessibilitySettings() {
         guard !isSnapshot else { return }
+        _ = AXPrimitives.requestAccessibilityPermissionForGemini(prompt: true)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
@@ -484,7 +520,7 @@ public final class OnboardingViewModel: ObservableObject {
 
                 self.installStatusMessage = L("Verifying background service...", zh: "正在验证后台服务…")
                 let health = await Self.probeDaemonHealth()
-                let localTrusted = AXIsProcessTrusted()
+                let localTrusted = AXPrimitives.checkAccessibilityTrustedForGemini()
 
                 self.daemonHealthy = health != nil
                 self.daemonPid = health?.pid

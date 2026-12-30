@@ -9,6 +9,22 @@ public enum AgentTarget: String, Sendable, Equatable, CaseIterable {
     case all
 }
 
+public enum ApprovalSubcommand: String, Sendable, Equatable {
+    case list
+    case add
+    case revoke
+}
+
+public enum AccountSubcommand: Sendable, Equatable {
+    case list(sync: Bool, json: Bool)
+    case `switch`(account: String, waitForIdle: Bool, json: Bool)
+    case cancelSwitch(json: Bool)
+    case alias(alias: String, nickname: String, json: Bool)
+    case routeList(json: Bool)
+    case routeAdd(pattern: String, account: String, json: Bool)
+    case routeRemove(id: String, json: Bool)
+}
+
 public enum CLICommand: Sendable, Equatable {
     case help
     case version
@@ -23,6 +39,7 @@ public enum CLICommand: Sendable, Equatable {
         background: Bool,
         allowFolderMenu: Bool?,
         ephemeral: Bool,
+        account: String?,
         json: Bool
     )
     case followup(
@@ -35,6 +52,8 @@ public enum CLICommand: Sendable, Equatable {
         json: Bool
     )
     case steer(taskId: String, text: String, json: Bool)
+    case respond(taskId: String, choice: String, confirmationId: String?, json: Bool)
+    case approvals(action: ApprovalSubcommand, path: String?, json: Bool)
     case cancel(taskId: String, json: Bool)
     case status(taskId: String?, includeFinished: Bool, limit: Int, json: Bool)
     case watch(taskId: String?, json: Bool)
@@ -51,6 +70,7 @@ public enum CLICommand: Sendable, Equatable {
     case poolPrepare(dir: String, count: Int, json: Bool)
     case poolPrune(keepPerMount: Int, dryRun: Bool, convIds: [String]?, json: Bool)
     case mountResolve(dir: String, json: Bool)
+    case account(AccountSubcommand)
     case installDaemon(binaryPath: String?, dryRun: Bool)
     case uninstallDaemon(dryRun: Bool)
     case setupAgent(agent: AgentTarget, binaryPath: String?, dryRun: Bool)
@@ -95,7 +115,8 @@ public enum CLIParser {
 
       run --dir <path> (--brief <text> | --brief-file <file>) [--model <name>]
           [--conv-title <title>] [--timeout <sec> | --timeout-min <min>]
-          [--background] [--allow-folder-menu] [--ephemeral] [--json]
+          [--account <name|alias|auto>] [--background] [--allow-folder-menu]
+          [--ephemeral] [--json]
           Dispatch a new task to Gemini.app via CTP/1.
 
       followup --conv-id <id> --dir <path> --text <text> [--model <name>]
@@ -105,6 +126,12 @@ public enum CLIParser {
       steer <task_id> <text> [--json]
       steer --task-id <id> --text <text> [--json]
           Send mid-task steering instructions or an answer to an active task.
+
+      respond (--task-id <id> --choice <choice> | <task_id> <choice>) [--confirmation-id <id>] [--json]
+          Answer a pending Gemini confirmation card (allow, always, deny, or card button label).
+
+      approvals [list | add <dir> | revoke <dir>] [--json]
+          Manage persistent trusted folders for automatic folder-access approval.
 
       cancel <task_id> [--json]
       cancel --task-id <id> [--json]
@@ -128,6 +155,15 @@ public enum CLIParser {
       mount resolve <dir> [--json]
           Resolve how a directory maps to Gemini.app connected folders.
 
+      account list [--json]
+      account switch <name|alias> [--no-wait] [--json]
+      account cancel-switch [--json]
+      account alias <userX> <nickname> [--json]
+      account route list [--json]
+      account route add <pattern> <account> [--json]
+      account route remove <id> [--json]
+          Manage Gemini.app multi-account isolation, aliases, safe switching, and project routing rules.
+
       install-daemon [--binary <path>] [--dry-run]
           Install and bootstrap the ~/Library/LaunchAgents/dev.castor.daemon.plist LaunchAgent.
 
@@ -149,7 +185,7 @@ public enum CLIParser {
       onboard [--step <1|2>] [--no-open-settings] [--snapshot <path>] [--hud] [--lang <auto|en|zh>]
           Launch the interactive Castor setup window (drag-to-Accessibility & agent setup).
 
-      console [--tab <tasks|pool|integrations>] [--new-task] [--snapshot <path>] [--lang <auto|en|zh>]
+      console [--tab <tasks|routing|pool|integrations|settings>] [--new-task] [--snapshot <path>] [--lang <auto|en|zh>]
           Launch the Castor Console control center (or render a UI snapshot).
     """
 
@@ -175,6 +211,10 @@ public enum CLIParser {
             return try parseFollowup(rest)
         case "steer":
             return try parseSteer(rest)
+        case "respond":
+            return try parseRespond(rest)
+        case "approvals":
+            return try parseApprovals(rest)
         case "cancel":
             return try parseCancel(rest)
         case "status":
@@ -187,6 +227,8 @@ public enum CLIParser {
             return try parsePool(rest)
         case "mount":
             return try parseMount(rest)
+        case "account", "accounts":
+            return try parseAccount(rest)
         case "install-daemon":
             return try parseInstallDaemon(rest)
         case "uninstall-daemon":
@@ -251,6 +293,7 @@ public enum CLIParser {
         var background = false
         var allowFolderMenu: Bool?
         var ephemeral = false
+        var account: String?
         var json = false
 
         var i = 0
@@ -280,6 +323,8 @@ public enum CLIParser {
                 allowFolderMenu = false
             case "--ephemeral", "--auto-delete":
                 ephemeral = true
+            case "--account", "-a":
+                account = try nextValue(args, index: &i, flag: args[i])
             case "--json":
                 json = true
             default:
@@ -315,6 +360,7 @@ public enum CLIParser {
             background: background,
             allowFolderMenu: allowFolderMenu,
             ephemeral: ephemeral,
+            account: account,
             json: json
         )
     }
@@ -415,6 +461,85 @@ public enum CLIParser {
             throw CLIParseError.missingArgument("<text> or --text <text> is required for `castor steer`")
         }
         return .steer(taskId: taskId, text: text, json: json)
+    }
+
+    private static func parseRespond(_ args: [String]) throws -> CLICommand {
+        var taskId: String?
+        var choice: String?
+        var confirmationId: String?
+        var json = false
+        var positionals: [String] = []
+
+        var i = 0
+        while i < args.count {
+            switch args[i] {
+            case "--task-id":
+                taskId = try nextValue(args, index: &i, flag: "--task-id")
+            case "--choice":
+                choice = try nextValue(args, index: &i, flag: "--choice")
+            case "--confirmation-id":
+                confirmationId = try nextValue(args, index: &i, flag: "--confirmation-id")
+            case "--json":
+                json = true
+            default:
+                if args[i].hasPrefix("-") {
+                    throw CLIParseError.invalidArgument("Unexpected option '\(args[i])' for respond")
+                }
+                positionals.append(args[i])
+            }
+            i += 1
+        }
+
+        if taskId == nil, let first = positionals.first {
+            taskId = first
+            positionals.removeFirst()
+        }
+        if choice == nil, let first = positionals.first {
+            choice = first
+            positionals.removeFirst()
+        }
+        if !positionals.isEmpty {
+            throw CLIParseError.invalidArgument("Unexpected positional argument '\(positionals[0])' for respond")
+        }
+
+        guard let taskId, !taskId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CLIParseError.missingArgument("<task_id> or --task-id <id> is required for `castor respond`")
+        }
+        guard let choice, !choice.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw CLIParseError.missingArgument("<choice> or --choice <choice> is required for `castor respond`")
+        }
+        return .respond(
+            taskId: taskId.trimmingCharacters(in: .whitespacesAndNewlines),
+            choice: choice.trimmingCharacters(in: .whitespacesAndNewlines),
+            confirmationId: confirmationId?.trimmingCharacters(in: .whitespacesAndNewlines),
+            json: json
+        )
+    }
+
+    private static func parseApprovals(_ args: [String]) throws -> CLICommand {
+        var json = false
+        var positionals: [String] = []
+        for arg in args {
+            if arg == "--json" {
+                json = true
+            } else if arg.hasPrefix("-") {
+                throw CLIParseError.invalidArgument("Unexpected option '\(arg)' for approvals")
+            } else {
+                positionals.append(arg)
+            }
+        }
+        let rawAction = positionals.first?.lowercased() ?? "list"
+        guard let action = ApprovalSubcommand(rawValue: rawAction) else {
+            throw CLIParseError.invalidArgument("Unknown approvals action '\(rawAction)'. Expected: list | add | revoke")
+        }
+        let pathArg = positionals.dropFirst().first
+        if (action == .add || action == .revoke), (pathArg?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) {
+            throw CLIParseError.missingArgument("Path is required for `castor approvals \(action.rawValue) <dir>`")
+        }
+        if positionals.count > 2 {
+            throw CLIParseError.invalidArgument("Too many arguments for `castor approvals`")
+        }
+        return .approvals(action: action, path: pathArg, json: json)
     }
 
     private static func parseCancel(_ args: [String]) throws -> CLICommand {
@@ -679,6 +804,110 @@ public enum CLIParser {
         return .mountResolve(dir: dir, json: json)
     }
 
+    private static func parseAccount(_ args: [String]) throws -> CLICommand {
+        let sub = args.first ?? "list"
+        let rest = args.isEmpty ? [] : Array(args.dropFirst())
+
+        switch sub {
+        case "list":
+            var sync = false
+            var json = false
+            for a in rest {
+                if a == "--sync" { sync = true }
+                else if a == "--json" { json = true }
+                else { throw CLIParseError.invalidArgument("Unexpected option '\(a)' for account list") }
+            }
+            return .account(.list(sync: sync, json: json))
+
+        case "switch":
+            var target: String?
+            var waitForIdle = true
+            var json = false
+            for a in rest {
+                switch a {
+                case "--no-wait", "--now": waitForIdle = false
+                case "--json": json = true
+                default:
+                    if a.hasPrefix("-") {
+                        throw CLIParseError.invalidArgument("Unexpected option '\(a)' for account switch")
+                    }
+                    if target == nil { target = a }
+                    else { throw CLIParseError.invalidArgument("Unexpected argument '\(a)' for account switch") }
+                }
+            }
+            guard let target, !target.isEmpty else {
+                throw CLIParseError.missingArgument("<name|alias> is required for `castor account switch`")
+            }
+            return .account(.switch(account: target, waitForIdle: waitForIdle, json: json))
+
+        case "cancel-switch":
+            var json = false
+            for a in rest {
+                if a == "--json" { json = true }
+                else { throw CLIParseError.invalidArgument("Unexpected option '\(a)' for account cancel-switch") }
+            }
+            return .account(.cancelSwitch(json: json))
+
+        case "alias":
+            var positionals: [String] = []
+            var json = false
+            for a in rest {
+                if a == "--json" { json = true }
+                else if a.hasPrefix("-") { throw CLIParseError.invalidArgument("Unexpected option '\(a)' for account alias") }
+                else { positionals.append(a) }
+            }
+            guard positionals.count == 2 else {
+                throw CLIParseError.missingArgument("Usage: castor account alias <userX> <nickname> [--json]")
+            }
+            return .account(.alias(alias: positionals[0], nickname: positionals[1], json: json))
+
+        case "route":
+            guard let rSub = rest.first else {
+                throw CLIParseError.missingArgument("route subcommand required: list | add | remove")
+            }
+            let rRest = Array(rest.dropFirst())
+            switch rSub {
+            case "list":
+                var json = false
+                for a in rRest {
+                    if a == "--json" { json = true }
+                    else { throw CLIParseError.invalidArgument("Unexpected option '\(a)' for account route list") }
+                }
+                return .account(.routeList(json: json))
+            case "add":
+                var pos: [String] = []
+                var json = false
+                for a in rRest {
+                    if a == "--json" { json = true }
+                    else if a.hasPrefix("-") { throw CLIParseError.invalidArgument("Unexpected option '\(a)' for account route add") }
+                    else { pos.append(a) }
+                }
+                guard pos.count == 2 else {
+                    throw CLIParseError.missingArgument("Usage: castor account route add <pattern> <account> [--json]")
+                }
+                return .account(.routeAdd(pattern: pos[0], account: pos[1], json: json))
+            case "remove", "rm":
+                var id: String?
+                var json = false
+                for a in rRest {
+                    if a == "--json" { json = true }
+                    else if a.hasPrefix("-") { throw CLIParseError.invalidArgument("Unexpected option '\(a)' for account route remove") }
+                    else if id == nil { id = a }
+                    else { throw CLIParseError.invalidArgument("Unexpected argument '\(a)' for account route remove") }
+                }
+                guard let id, !id.isEmpty else {
+                    throw CLIParseError.missingArgument("<id> is required for `castor account route remove`")
+                }
+                return .account(.routeRemove(id: id, json: json))
+            default:
+                throw CLIParseError.unknownCommand("account route \(rSub)")
+            }
+
+        default:
+            throw CLIParseError.unknownCommand("account \(sub)")
+        }
+    }
+
     private static func parseInstallDaemon(_ args: [String]) throws -> CLICommand {
         var binaryPath: String?
         var dryRun = false
@@ -869,8 +1098,8 @@ public enum CLIParser {
             switch args[i] {
             case "--tab":
                 let raw = try nextValue(args, index: &i, flag: "--tab")
-                guard ["tasks", "pool", "integrations"].contains(raw) else {
-                    throw CLIParseError.invalidArgument("--tab must be tasks, pool, or integrations, got '\(raw)'")
+                guard ["tasks", "routing", "pool", "integrations", "settings"].contains(raw) else {
+                    throw CLIParseError.invalidArgument("--tab must be tasks, routing, pool, integrations, or settings, got '\(raw)'")
                 }
                 tab = raw
             case "--snapshot":

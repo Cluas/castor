@@ -30,6 +30,10 @@ public enum CastorPaths {
         homeDir(environment: environment).appendingPathComponent("logs", isDirectory: true)
     }
 
+    public static func avatarsDir(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        homeDir(environment: environment).appendingPathComponent("avatars", isDirectory: true)
+    }
+
     public static func launchAgentPath(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
         home
             .appendingPathComponent("Library", isDirectory: true)
@@ -65,6 +69,20 @@ public enum CastorPaths {
         if let resolved = realpath(s, nil) {
             defer { free(resolved) }
             return String(cString: resolved)
+        }
+        var url = URL(fileURLWithPath: s).standardizedFileURL
+        var trailing: [String] = []
+        while url.path != "/" {
+            if let resolved = realpath(url.path, nil) {
+                defer { free(resolved) }
+                var base = URL(fileURLWithPath: String(cString: resolved))
+                for comp in trailing.reversed() {
+                    base.appendPathComponent(comp)
+                }
+                return base.standardizedFileURL.path
+            }
+            trailing.append(url.lastPathComponent)
+            url.deleteLastPathComponent()
         }
         return URL(fileURLWithPath: s).standardizedFileURL.resolvingSymlinksInPath().path
     }

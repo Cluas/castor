@@ -210,9 +210,9 @@ public final actor GeminiAXDriver: AXDriving {
             let pid = SystemWatchdog.runningGeminiPID()
             let running = (pid != nil)
             let metrics = pid.flatMap { SystemWatchdog.processMetrics(pid: $0) }
-            let locked = SystemWatchdog.isScreenLocked()
-            let asleep = SystemWatchdog.isDisplayAsleep()
+            let snap = SystemWatchdog.readScreenLockSleepSnapshot()
             let alias = AccountBookmarks.resolveActiveUserAlias(environment: env)
+            let storedAliases = AccountBookmarks.resolveStoredUserAliases(environment: env)
             let connected = AccountBookmarks.readAuthorizedConnectedFolders(
                 activeUserAlias: alias,
                 environment: env
@@ -224,9 +224,14 @@ public final actor GeminiAXDriver: AXDriving {
                 geminiPid: pid,
                 geminiUptimeSec: metrics?.uptimeSec,
                 geminiRssBytes: metrics?.rssBytes,
-                screenLocked: locked,
-                displayAsleep: asleep,
+                screenLocked: snap.screenLocked,
+                displayAsleep: snap.displayAsleep,
+                passwordRequired: snap.isPasswordRequiredFailSafe,
+                keybagLockState: snap.keybagLockState.map(Int.init),
+                graceRemainingSec: snap.graceRemainingSec,
+                screenSaverRunning: snap.screenSaverRunning,
                 activeUserAlias: alias,
+                storedUserAliases: storedAliases,
                 connectedFolders: connected
             )
         }
@@ -238,6 +243,168 @@ public final actor GeminiAXDriver: AXDriving {
             throw CastorError(code: .invalidArgs, message: "targetDir must not be empty")
         }
         return AccountBookmarks.resolveMount(targetDir: trimmed, environment: environment)
+    }
+
+    public func allAccountConnectedFolders() async -> [String: [String]] {
+        AccountBookmarks.readAllAccountConnectedFolders(environment: environment)
+    }
+
+    public func inspectAccountMenu() async throws -> [AXAccountMenuEntry] {
+        try await runAX(priority: .high) {
+            try Self.requireTCC()
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(
+                geminiPID: geminiPID,
+                axApp: axApp,
+                mw: AXPrimitives.getMainWindow(axApp)
+            )
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
+            }
+            let (_, activeLabel, menuItems) = try Self.openAccountSubmenu(axApp)
+            let entries = Self.buildAccountMenuEntries(items: menuItems, activeLabel: activeLabel)
+            Self.closeAccountMenus(axApp)
+            return entries
+        }
+    }
+
+    public func switchAccount(
+        targetAlias: String,
+        preferredFingerprint: String?,
+        preferredIndex: Int?
+    ) async throws -> AXAccountSwitchResult {
+        let env = environment
+        let trimmedTarget = targetAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTarget.isEmpty else {
+            throw CastorError(code: .invalidArgs, message: "targetAlias must not be empty")
+        }
+
+        return try await runAX(priority: .high) {
+            try Self.requireTCC()
+            let previousAlias = AccountBookmarks.resolveActiveUserAlias(environment: env)
+            if previousAlias == trimmedTarget {
+                return AXAccountSwitchResult(
+                    switched: false,
+                    previousAlias: previousAlias,
+                    activeAlias: previousAlias,
+                    message: "Already on account \(trimmedTarget)"
+                )
+            }
+
+            let storedAliases = AccountBookmarks.resolveStoredUserAliases(environment: env)
+            guard storedAliases.contains(trimmedTarget) else {
+                throw CastorError(
+                    code: .invalidArgs,
+                    message: "Account '\(trimmedTarget)' is not signed into Gemini.app (known: \(storedAliases.joined(separator: ", ")))"
+                )
+            }
+
+            let tStart = DispatchTime.now().uptimeNanoseconds
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(
+                geminiPID: geminiPID,
+                axApp: axApp,
+                mw: AXPrimitives.getMainWindow(axApp)
+            )
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
+            }
+            let (_, activeLabel, menuItems) = try Self.openAccountSubmenu(axApp)
+            let tMenu = DispatchTime.now().uptimeNanoseconds
+
+            guard menuItems.count > 1 else {
+                Self.closeAccountMenus(axApp)
+                throw CastorError(
+                    code: .convUnhealthy,
+                    message: "Gemini.app account menu only exposes \(menuItems.count) selectable account entry; cannot safely switch to \(trimmedTarget)",
+                    retryable: false
+                )
+            }
+
+            var entries = Self.buildAccountMenuEntries(items: menuItems, activeLabel: activeLabel)
+            var chosenIndex: Int? = nil
+
+            if let fp = preferredFingerprint?.trimmingCharacters(in: .whitespacesAndNewlines), !fp.isEmpty {
+                chosenIndex = menuItems.firstIndex {
+                    AccountsConfigStore.fingerprint(forMenuLabel: Self.accountMenuItemRawLabel($0)) == fp
+                }
+            }
+            if chosenIndex == nil, let idx = preferredIndex, idx >= 0, idx < menuItems.count {
+                chosenIndex = idx
+            }
+            if chosenIndex == nil,
+               menuItems.count == storedAliases.count,
+               let ordinalIdx = storedAliases.firstIndex(of: trimmedTarget),
+               ordinalIdx < menuItems.count {
+                chosenIndex = ordinalIdx
+            }
+
+            guard let resolvedIndex = chosenIndex else {
+                Self.closeAccountMenus(axApp)
+                throw CastorError(
+                    code: .convUnhealthy,
+                    message: "Could not unambiguously match Gemini.app menu item for account '\(trimmedTarget)'",
+                    retryable: false,
+                    remediation: "Switch once in Gemini.app or verify all target accounts are signed in"
+                )
+            }
+            let chosen = menuItems[resolvedIndex]
+
+            let pressErr = AXPrimitives.axPress(chosen)
+            let tPress = DispatchTime.now().uptimeNanoseconds
+            if pressErr != .success {
+                Self.closeAccountMenus(axApp)
+                throw CastorError(
+                    code: .internalError,
+                    message: "Failed to press Gemini.app account switch menu item (AXError \(pressErr.rawValue))",
+                    retryable: true
+                )
+            }
+
+            let settled = AXPrimitives.waitUntil(timeoutSec: 15.0, intervalMs: 50) {
+                guard let current = AccountBookmarks.resolveActiveUserAlias(environment: env),
+                      current == trimmedTarget else {
+                    return false
+                }
+                if let mw = AXPrimitives.getMainWindow(axApp) {
+                    var texts: [String] = []
+                    AXPrimitives.collectNonSidebarTexts(mw, maxDepth: 6, out: &texts)
+                    let joined = texts.joined(separator: " ").lowercased()
+                    if joined.contains("switching account") || joined.contains("正在切换账号") {
+                        return false
+                    }
+                }
+                return true
+            }
+            let tEnd = DispatchTime.now().uptimeNanoseconds
+
+            let finalAlias = AccountBookmarks.resolveActiveUserAlias(environment: env)
+            let totalMs = Int((tEnd - tStart) / 1_000_000)
+            let menuMs = Int((tMenu - tStart) / 1_000_000)
+            let pressMs = Int((tPress - tMenu) / 1_000_000)
+            let settleMs = Int((tEnd - tPress) / 1_000_000)
+            guard settled && finalAlias == trimmedTarget else {
+                throw CastorError(
+                    code: .convUnhealthy,
+                    message: "Timed out waiting for Gemini.app to converge to account '\(trimmedTarget)' (active=\(finalAlias ?? "unknown"), totalMs=\(totalMs))",
+                    retryable: true
+                )
+            }
+
+            for i in entries.indices {
+                entries[i].isActiveInMenu = (i == resolvedIndex)
+            }
+
+            return AXAccountSwitchResult(
+                switched: true,
+                previousAlias: previousAlias,
+                activeAlias: finalAlias,
+                message: "Switched Gemini.app from \(previousAlias ?? "unknown") to \(trimmedTarget) (total=\(totalMs)ms, menu=\(menuMs)ms, press=\(pressMs)ms, settle=\(settleMs)ms)",
+                discoveredEntries: entries
+            )
+        }
     }
 
     public func sidebarSnapshot() async throws -> [SidebarConvSnapshot] {
@@ -253,6 +420,8 @@ public final actor GeminiAXDriver: AXDriving {
             defer {
                 AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
             }
+            _ = try Self.requireMainWindowWithSafeWake(axApp, fallback: "未能读取 Gemini 主窗口或侧边栏")
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   let mw = AXPrimitives.getMainWindow(axApp) else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏")
@@ -296,6 +465,8 @@ public final actor GeminiAXDriver: AXDriving {
             defer {
                 AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
             }
+            _ = try Self.requireMainWindowWithSafeWake(axApp, fallback: "未能读取 Gemini 主窗口或侧边栏，无法停止会话")
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏，无法停止会话")
@@ -391,6 +562,8 @@ public final actor GeminiAXDriver: AXDriving {
             defer {
                 AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
             }
+            _ = try Self.requireMainWindowWithSafeWake(axApp, fallback: "未能读取 Gemini 主窗口或侧边栏")
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏")
@@ -444,9 +617,17 @@ public final actor GeminiAXDriver: AXDriving {
                 }
             }
 
+            var confirmation: ConfirmationCard? = nil
+            if toolAllowed == nil, let wCard = AXPrimitives.getMainWindow(axApp) {
+                let cards = AXPrimitives.findConfirmationCards(wCard)
+                if cards.count == 1 {
+                    confirmation = cards[0].card
+                }
+            }
+
             var stillNeedsAttention = false
             if let wNow = AXPrimitives.getMainWindow(axApp) {
-                if AXPrimitives.findBackupLimitContinueButton(wNow) != nil {
+                if AXPrimitives.findBackupLimitContinueButton(wNow) != nil || confirmation != nil {
                     stillNeedsAttention = true
                 } else if let cur = AXPrimitives.findSidebarConversationById(wNow, convId: targetConvId) {
                     let descNeeds = AXPrimitives.isSidebarItemNeedsAttention(cur.desc)
@@ -458,8 +639,88 @@ public final actor GeminiAXDriver: AXDriving {
                 convId: targetConvId,
                 toolAllowed: toolAllowed,
                 backupSkipped: backupSkipped,
-                stillNeedsAttention: stillNeedsAttention
+                stillNeedsAttention: stillNeedsAttention,
+                confirmation: confirmation
             )
+        }
+    }
+
+    public func answerConfirmation(
+        convId: String,
+        expectTitle: String,
+        buttonLabel: String
+    ) async throws -> Bool {
+        let targetConvId = convId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetTitle = expectTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetButton = buttonLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !targetConvId.isEmpty, !targetTitle.isEmpty, !targetButton.isEmpty else {
+            throw CastorError(
+                code: .invalidArgs,
+                message: "answerConfirmation requires non-empty convId, expectTitle, and buttonLabel"
+            )
+        }
+
+        return try await runAX(priority: .high) {
+            try Self.requireTCC()
+            let geminiPID = try Self.requireRunningGemini()
+            let axApp = AXUIElementCreateApplication(geminiPID)
+            let snapshot = AXPrimitives.captureDesktopSnapshot(
+                geminiPID: geminiPID,
+                axApp: axApp,
+                mw: AXPrimitives.getMainWindow(axApp)
+            )
+            defer {
+                AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
+            }
+            _ = try Self.requireMainWindowWithSafeWake(axApp, fallback: "未能读取 Gemini 主窗口或侧边栏，无法响应确认卡")
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
+            guard AXPrimitives.ensureSidebarVisible(axApp),
+                  AXPrimitives.getMainWindow(axApp) != nil else {
+                throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏，无法响应确认卡")
+            }
+
+            let search = AXPrimitives.findSidebarConversationWithScroll(axApp, convId: targetConvId)
+            defer {
+                _ = AXPrimitives.restoreSidebarScrollPosition(
+                    axApp,
+                    scrollBefore: search.scrollBefore,
+                    didScroll: search.scrolled
+                )
+            }
+
+            guard let item = search.item else {
+                throw CastorError(
+                    code: .convLost,
+                    message: "侧边栏未找到会话 \(targetConvId)",
+                    retryable: false
+                )
+            }
+
+            let sel = AXPrimitives.isElementOrRowSelected(item.element)
+            let alreadySelected = sel.btnSelected || sel.btnValueSelected || sel.parentRowSelected
+            if !alreadySelected {
+                AXPrimitives.axPress(item.element)
+                _ = AXPrimitives.waitUntil(timeoutSec: AXTuning.convSwitchTimeoutSec) {
+                    guard let w = AXPrimitives.getMainWindow(axApp),
+                          let cur = AXPrimitives.findSidebarConversationById(w, convId: targetConvId) else {
+                        return false
+                    }
+                    let state = AXPrimitives.isElementOrRowSelected(cur.element)
+                    return state.btnSelected || state.btnValueSelected || state.parentRowSelected
+                }
+                usleep(100_000)
+            }
+
+            guard let window = AXPrimitives.getMainWindow(axApp) else {
+                throw Self.windowUnavailableError("未能读取 Gemini 主窗口")
+            }
+            let cards = AXPrimitives.findConfirmationCards(window)
+            guard cards.count == 1,
+                  cards[0].card.title == targetTitle,
+                  let btn = cards[0].buttons[targetButton] else {
+                return false
+            }
+            return AXPrimitives.axPress(btn) == .success
         }
     }
 
@@ -468,9 +729,8 @@ public final actor GeminiAXDriver: AXDriving {
             try Self.requireTCC()
             let geminiPID = try Self.requireRunningGemini()
             let axApp = AXUIElementCreateApplication(geminiPID)
-            guard let mw = AXPrimitives.getMainWindow(axApp) else {
-                throw Self.windowUnavailableError("未找到 Gemini 主窗口")
-            }
+            let mw = try Self.requireMainWindowWithSafeWake(axApp, fallback: "未找到 Gemini 主窗口")
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             let contentRoot = AXPrimitives.findContentContainer(mw) ?? mw
             let composer = AXPrimitives.findComposerTextArea(contentRoot) ??
                 (!CFEqual(contentRoot, mw) ? AXPrimitives.findComposerTextArea(mw) : nil)
@@ -492,9 +752,8 @@ public final actor GeminiAXDriver: AXDriving {
             try Self.requireTCC()
             let geminiPID = try Self.requireRunningGemini()
             let axApp = AXUIElementCreateApplication(geminiPID)
-            guard AXPrimitives.getMainWindow(axApp) != nil else {
-                throw Self.windowUnavailableError("未能读取 Gemini 主窗口，无法读取模型档位")
-            }
+            _ = try Self.requireMainWindowWithSafeWake(axApp, fallback: "未能读取 Gemini 主窗口，无法读取模型档位")
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             return AXPrimitives.readCurrentModelName(axApp)
         }
     }
@@ -504,9 +763,8 @@ public final actor GeminiAXDriver: AXDriving {
             try Self.requireTCC()
             let geminiPID = try Self.requireRunningGemini()
             let axApp = AXUIElementCreateApplication(geminiPID)
-            guard AXPrimitives.getMainWindow(axApp) != nil else {
-                throw Self.windowUnavailableError("未能读取 Gemini 主窗口，无法获取模型列表")
-            }
+            _ = try Self.requireMainWindowWithSafeWake(axApp, fallback: "未能读取 Gemini 主窗口，无法获取模型列表")
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             let result = AXPrimitives.listAvailableModels(axApp)
             return AXModelsResult(models: result.models, currentModel: result.currentModel)
         }
@@ -560,6 +818,7 @@ public final actor GeminiAXDriver: AXDriving {
             let geminiPID = try Self.ensureGeminiRunning()
             let axApp = AXUIElementCreateApplication(geminiPID)
             let mw = try Self.ensureMainWindow(axApp, geminiPID: geminiPID)
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             let dispatchSnapshot = AXPrimitives.captureDesktopSnapshot(geminiPID: geminiPID, axApp: axApp, mw: mw)
             defer {
                 AXPrimitives.restoreDesktopIfFocusStolen(snapshot: dispatchSnapshot, geminiPID: geminiPID, axApp: axApp)
@@ -660,23 +919,13 @@ public final actor GeminiAXDriver: AXDriving {
             let finalModel = try Self.applyModelIfRequested(axApp, targetModel: targetModel)
             let backupSkipped = try Self.inputAndSendPromptBackground(axApp, prompt: prompt)
 
-            var newCid = ""
-            _ = AXPrimitives.waitUntil(timeoutSec: 3.0, intervalMs: 120) {
-                guard let w2 = AXPrimitives.getMainWindow(axApp) else { return false }
-                if let added = AXPrimitives.listSidebarConversations(w2).first(where: { !beforeIds.contains($0.id) }) {
-                    newCid = added.id
-                    return true
-                }
-                return false
-            }
-            if newCid.isEmpty, let w2 = AXPrimitives.getMainWindow(axApp) {
-                if let selItem = AXPrimitives.listSidebarConversations(w2).first(where: {
-                    let s = AXPrimitives.isElementOrRowSelected($0.element)
-                    return s.btnSelected || s.btnValueSelected || s.parentRowSelected
-                }) {
-                    newCid = selItem.id
-                }
-            }
+            let newConv = AXPrimitives.findNewConversationId(axApp, beforeIds: beforeIds, timeoutSec: 3.0)
+            _ = AXPrimitives.restoreSidebarScrollPosition(
+                axApp,
+                scrollBefore: newConv.scrollBefore,
+                didScroll: newConv.scrolled
+            )
+            let newCid = newConv.id
             guard !newCid.isEmpty else {
                 throw CastorError(
                     code: .convLost,
@@ -724,6 +973,8 @@ public final actor GeminiAXDriver: AXDriving {
             defer {
                 AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
             }
+            _ = try Self.requireMainWindowWithSafeWake(axApp, fallback: "未能读取 Gemini 主窗口或侧边栏，无法续跑")
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             guard AXPrimitives.ensureSidebarVisible(axApp),
                   AXPrimitives.getMainWindow(axApp) != nil else {
                 throw Self.windowUnavailableError("未能读取 Gemini 主窗口或侧边栏，无法续跑")
@@ -882,6 +1133,7 @@ public final actor GeminiAXDriver: AXDriving {
             let geminiPID = try Self.ensureGeminiRunning()
             let axApp = AXUIElementCreateApplication(geminiPID)
             let mw = try Self.ensureMainWindow(axApp, geminiPID: geminiPID)
+            defer { SystemWatchdog.releaseDisplaySleepAssertion() }
             let prepareSnapshot = AXPrimitives.captureDesktopSnapshot(geminiPID: geminiPID, axApp: axApp, mw: mw)
             defer {
                 AXPrimitives.restoreDesktopIfFocusStolen(snapshot: prepareSnapshot, geminiPID: geminiPID, axApp: axApp)
@@ -938,16 +1190,15 @@ public final actor GeminiAXDriver: AXDriving {
             let initPrompt = "[castor-pool] 初始化后台复用会话槽位（mount=\(bestRoot)），请只回复 OK，不要修改任何文件。"
             _ = try Self.inputAndSendPromptBackground(axApp, prompt: initPrompt)
 
-            var newConvId = ""
-            _ = AXPrimitives.waitUntil(timeoutSec: 5.0, intervalMs: 120) {
-                guard let w2 = AXPrimitives.getMainWindow(axApp) else { return false }
-                let items = AXPrimitives.listSidebarConversations(w2)
-                if let added = items.first(where: { !beforeIds.contains($0.id) }) {
-                    newConvId = added.id
-                    return true
-                }
-                return false
+            let newConv = AXPrimitives.findNewConversationId(axApp, beforeIds: beforeIds, timeoutSec: 5.0)
+            defer {
+                _ = AXPrimitives.restoreSidebarScrollPosition(
+                    axApp,
+                    scrollBefore: newConv.scrollBefore,
+                    didScroll: newConv.scrolled
+                )
             }
+            let newConvId = newConv.id
 
             guard !newConvId.isEmpty else {
                 throw CastorError(
@@ -1109,47 +1360,229 @@ public final actor GeminiAXDriver: AXDriving {
         return pid
     }
 
-    private static func windowUnavailableError(_ fallback: String) -> CastorError {
-        if SystemWatchdog.isScreenLocked() {
+    private static func windowUnavailableError(
+        _ fallback: String,
+        context: MainWindowFailureContext? = nil
+    ) -> CastorError {
+        let snap = context?.snapshot ?? SystemWatchdog.readScreenLockSleepSnapshot()
+        let reason = context?.reason ?? {
+            if snap.isPasswordRequiredFailSafe { return .passwordLocked }
+            if snap.screenLocked { return .wakeTimeoutScreenLocked }
+            if snap.displayAsleep { return .wakeTimeoutDisplayAsleep }
+            return .noMainWindow
+        }()
+
+        var details: [String: String] = [
+            "screen_locked": snap.screenLocked ? "true" : "false",
+            "display_asleep": snap.displayAsleep ? "true" : "false",
+            "password_required": snap.isPasswordRequiredFailSafe ? "true" : "false",
+            "screen_saver_running": snap.screenSaverRunning ? "true" : "false",
+            "window_unavailable_reason": reason.rawValue,
+        ]
+        if let kb = snap.keybagLockState {
+            details["keybag_lock_state"] = String(kb)
+        }
+        if let grace = snap.graceRemainingSec {
+            details["grace_remaining_sec"] = String(grace)
+        }
+        if let detailText = context?.detail, !detailText.isEmpty {
+            details["lock_detail"] = detailText
+        }
+
+        let stateText = snap.keybagLockState.map { String($0) } ?? "nil"
+        switch reason {
+        case .passwordLocked:
+            let detail = context?.detail ?? snap.definitivePasswordLockDetail ?? snap.indeterminateDetail ?? "Keybag 处于需密码状态"
             return CastorError(
                 code: .screenLocked,
-                message: "\(fallback)（macOS 当前处于锁屏状态，WindowServer 不会向 AXUIElement 暴露主窗口）",
+                message: "\(fallback)（macOS 当前处于真密码锁屏状态，keybag_lock_state=\(stateText)，\(detail)，已跳过自动唤醒）",
                 retryable: true,
-                remediation: "请解锁屏幕，或保持桌面未锁屏后重试。"
+                remediation: "请解锁屏幕后重试。",
+                details: details
             )
-        }
-        if SystemWatchdog.isDisplayAsleep() {
+        case .wakeAbortedPasswordLocked:
+            let detail = context?.detail ?? snap.definitivePasswordLockDetail ?? "Keybag 处于需密码状态"
+            return CastorError(
+                code: .screenLocked,
+                message: "\(fallback)（macOS 安全唤醒中途检测到真密码锁屏，keybag_lock_state=\(stateText)，\(detail)，已中止唤醒）",
+                retryable: true,
+                remediation: "请解锁屏幕后重试。",
+                details: details
+            )
+        case .wakeAbortedIndeterminate:
+            let detail = context?.detail ?? snap.indeterminateDetail ?? "无法确认宽限状态"
+            return CastorError(
+                code: .screenLocked,
+                message: "\(fallback)（macOS 免密唤醒过渡期无法确认锁屏宽限状态，\(detail)，已按 fail-safe 中止）",
+                retryable: true,
+                remediation: "请轻触屏幕或解锁后重试。",
+                details: details
+            )
+        case .wakeTimeoutScreenLocked:
+            return CastorError(
+                code: .screenLocked,
+                message: "\(fallback)（macOS 当前处于免密屏保/熄屏护盾态，尝试安全唤醒后仍未恢复）",
+                retryable: true,
+                remediation: "请轻触屏幕或解锁后重试。",
+                details: details
+            )
+        case .wakeTimeoutDisplayAsleep:
             return CastorError(
                 code: .displayAsleep,
-                message: "\(fallback)（macOS 显示器当前处于休眠/息屏状态）",
+                message: "\(fallback)（macOS 显示器当前处于休眠/息屏状态，尝试安全唤醒后仍未亮起）",
                 retryable: true,
-                remediation: "请唤醒屏幕或运行 caffeinate -dimsu 后重试。"
+                remediation: "请唤醒屏幕或运行 caffeinate -dimsu 后重试。",
+                details: details
+            )
+        case .wakeTimeoutNoWindow:
+            return CastorError(
+                code: .windowUnavailable,
+                message: "\(fallback)（macOS 屏幕已从息屏/护盾恢复，但 WindowServer 尚未暴露 Gemini 主窗口）",
+                retryable: true,
+                remediation: "请确认 Gemini 主窗口未被关闭后重试。",
+                details: details
+            )
+        case .noMainWindow:
+            if snap.isPasswordRequiredFailSafe {
+                let detail = snap.definitivePasswordLockDetail ?? snap.indeterminateDetail ?? "Keybag 处于需密码状态"
+                return CastorError(
+                    code: .screenLocked,
+                    message: "\(fallback)（macOS 当前处于真密码锁屏状态，keybag_lock_state=\(stateText)，\(detail)）",
+                    retryable: true,
+                    remediation: "请解锁屏幕后重试。",
+                    details: details
+                )
+            }
+            if snap.screenLocked {
+                return CastorError(
+                    code: .screenLocked,
+                    message: "\(fallback)（macOS 当前处于锁屏状态，WindowServer 不会向 AXUIElement 暴露主窗口）",
+                    retryable: true,
+                    remediation: "请解锁屏幕后重试。",
+                    details: details
+                )
+            }
+            if snap.displayAsleep {
+                return CastorError(
+                    code: .displayAsleep,
+                    message: "\(fallback)（macOS 显示器当前处于休眠/息屏状态）",
+                    retryable: true,
+                    remediation: "请唤醒屏幕或运行 caffeinate -dimsu 后重试。",
+                    details: details
+                )
+            }
+            return CastorError(
+                code: .windowUnavailable,
+                message: fallback,
+                retryable: true,
+                details: details
             )
         }
-        return CastorError(
-            code: .windowUnavailable,
-            message: fallback,
-            retryable: true
-        )
     }
 
+    private static func getMainWindowWithSafeWakeDetailed(_ axApp: AXUIElement) -> WakeLoopOutcome<AXUIElement> {
+        let entrySnap = SystemWatchdog.readScreenLockSleepSnapshot()
+        if entrySnap.isPasswordRequiredFailSafe {
+            return .failed(MainWindowFailureContext(
+                reason: .passwordLocked,
+                snapshot: entrySnap,
+                detail: entrySnap.definitivePasswordLockDetail ?? entrySnap.indeterminateDetail
+            ))
+        }
+        if !entrySnap.screenLocked && !entrySnap.displayAsleep {
+            if let mw = AXPrimitives.getMainWindow(axApp) {
+                _ = SystemWatchdog.acquireDisplaySleepAssertion()
+                return .window(mw)
+            }
+            return .failed(MainWindowFailureContext(reason: .noMainWindow, snapshot: entrySnap))
+        }
+
+        let outcome: WakeLoopOutcome<AXUIElement> = SystemWatchdog.runSafeWakeLoop(
+            readSnapshot: { SystemWatchdog.readScreenLockSleepSnapshot() },
+            getWindow: { AXPrimitives.getMainWindow(axApp) },
+            spawnWake: {
+                _ = SystemWatchdog.acquireDisplaySleepAssertion()
+                SystemWatchdog.spawnCaffeinateWake()
+            },
+            stopSaver: { SystemWatchdog.stopScreenSaverIfSafe() },
+            sleepStep: { sec in usleep(useconds_t(max(0.0, sec) * 1_000_000.0)) },
+            onAbort: { SystemWatchdog.releaseDisplaySleepAssertion() }
+        )
+
+        switch outcome {
+        case .window(let mw):
+            return .window(mw)
+        case .failed(let failure):
+            if failure.reason != .passwordLocked && failure.reason != .wakeAbortedPasswordLocked {
+                let afterSnap = SystemWatchdog.readScreenLockSleepSnapshot()
+                if !afterSnap.screenLocked && !afterSnap.displayAsleep, let mw = AXPrimitives.getMainWindow(axApp) {
+                    return .window(mw)
+                }
+            }
+            if failure.reason != .wakeTimeoutNoWindow {
+                SystemWatchdog.releaseDisplaySleepAssertion()
+            } else {
+                SystemWatchdog.releaseDisplaySleepAssertion()
+            }
+            return .failed(failure)
+        }
+    }
+
+    /// Requires main window via safe wake; when this returns normally, caller MUST `defer { SystemWatchdog.releaseDisplaySleepAssertion() }`.
+    private static func requireMainWindowWithSafeWake(_ axApp: AXUIElement, fallback: String) throws -> AXUIElement {
+        switch getMainWindowWithSafeWakeDetailed(axApp) {
+        case .window(let mw):
+            return mw
+        case .failed(let ctx):
+            throw windowUnavailableError(fallback, context: ctx)
+        }
+    }
+
+    /// Ensures main window exists; when this returns normally, caller MUST `defer { SystemWatchdog.releaseDisplaySleepAssertion() }`.
     private static func ensureMainWindow(
         _ axApp: AXUIElement,
         geminiPID: pid_t
     ) throws -> AXUIElement {
-        if let mw = AXPrimitives.getMainWindow(axApp) { return mw }
+        let entrySnap = SystemWatchdog.readScreenLockSleepSnapshot()
+        if entrySnap.isPasswordRequiredFailSafe {
+            throw windowUnavailableError(
+                "Gemini.app 已运行但未能获取主窗口",
+                context: MainWindowFailureContext(
+                    reason: .passwordLocked,
+                    snapshot: entrySnap,
+                    detail: entrySnap.definitivePasswordLockDetail ?? entrySnap.indeterminateDetail
+                )
+            )
+        }
 
-        if SystemWatchdog.isScreenLocked() {
+        if !entrySnap.screenLocked && !entrySnap.displayAsleep {
+            if let mw = AXPrimitives.getMainWindow(axApp) {
+                _ = SystemWatchdog.acquireDisplaySleepAssertion()
+                return mw
+            }
+        }
+
+        if entrySnap.screenLocked || entrySnap.displayAsleep {
+            switch getMainWindowWithSafeWakeDetailed(axApp) {
+            case .window(let mw):
+                return mw
+            case .failed(let ctx):
+                if ctx.reason != .wakeTimeoutNoWindow {
+                    throw windowUnavailableError("Gemini.app 已运行但未能获取主窗口", context: ctx)
+                }
+            }
+        }
+
+        let preOpenSnap = SystemWatchdog.readScreenLockSleepSnapshot()
+        if preOpenSnap.isPasswordRequiredFailSafe || preOpenSnap.screenLocked || preOpenSnap.displayAsleep {
             throw windowUnavailableError("Gemini.app 已运行但未能获取主窗口")
         }
 
-        if SystemWatchdog.isDisplayAsleep() {
-            SystemWatchdog.wakeDisplayIfAsleep()
-            let woke = AXPrimitives.waitUntil(timeoutSec: 2.0, intervalMs: 100) {
-                AXPrimitives.getMainWindow(axApp) != nil
-            }
-            if woke, let mw = AXPrimitives.getMainWindow(axApp) {
-                return mw
+        _ = SystemWatchdog.acquireDisplaySleepAssertion()
+        var holdAssertion = false
+        defer {
+            if !holdAssertion {
+                SystemWatchdog.releaseDisplaySleepAssertion()
             }
         }
 
@@ -1172,6 +1605,10 @@ public final actor GeminiAXDriver: AXDriving {
             }
         }
         if !created {
+            let midSnap = SystemWatchdog.readScreenLockSleepSnapshot()
+            if midSnap.screenLocked || midSnap.displayAsleep {
+                throw windowUnavailableError("Gemini.app 已运行但未能获取主窗口")
+            }
             _ = SystemWatchdog.runProcess("/usr/bin/open", ["-g", "googlegemini://newchat"])
             created = AXPrimitives.waitUntil(timeoutSec: 8.0, intervalMs: 150) {
                 AXPrimitives.getMainWindow(axApp) != nil
@@ -1185,6 +1622,7 @@ public final actor GeminiAXDriver: AXDriving {
         } else {
             _ = AXUIElementSetAttributeValue(mw, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
         }
+        holdAssertion = true
         return AXPrimitives.getMainWindow(axApp) ?? mw
     }
 
@@ -1860,6 +2298,8 @@ public final actor GeminiAXDriver: AXDriving {
         defer {
             AXPrimitives.restoreDesktopIfFocusStolen(snapshot: snapshot, geminiPID: geminiPID, axApp: axApp)
         }
+        _ = try requireMainWindowWithSafeWake(axApp, fallback: "未能读取 Gemini 主窗口或侧边栏，无法\(opLabel)会话")
+        defer { SystemWatchdog.releaseDisplaySleepAssertion() }
 
         guard AXPrimitives.ensureSidebarVisible(axApp),
               AXPrimitives.getMainWindow(axApp) != nil else {
@@ -2298,5 +2738,142 @@ public final actor GeminiAXDriver: AXDriving {
             return !stillSheet
         }
         return true
+    }
+
+    // MARK: - Native Account Menu AX Helpers
+
+    private static let nonAccountMenuTitles: Set<String> = [
+        "add account", "添加账号", "log out", "log out…", "退出", "退出…",
+        "sign out", "switch account", "切换账号", "settings", "设置",
+        "activity", "活动记录", "channels", "沟通渠道", "help", "帮助",
+        "feedback", "反馈", "manage subscription", "upgrade plan", "升级方案",
+        "your avatar", "你的虚拟形象", "notifications", "通知", "scheduled actions", "定时操作",
+    ]
+
+    private static func accountMenuItemRawLabel(_ item: AXUIElement) -> String {
+        let t = AXPrimitives.axString(item, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { return t }
+        return AXPrimitives.axString(item, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func findAccountSettingsButton(in mw: AXUIElement) -> AXUIElement? {
+        AXPrimitives.axFind(mw, maxDepth: 12, pred: { el in
+            guard AXPrimitives.axString(el, kAXRoleAttribute) == "AXMenuButton" else { return false }
+            let title = AXPrimitives.axString(el, kAXTitleAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let desc = AXPrimitives.axString(el, kAXDescriptionAttribute).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return title == "account and settings" || title.contains("账号") || title.contains("账户") ||
+                   desc == "account and settings" || desc.contains("账号")
+        })
+    }
+
+    private static func closeAccountMenus(_ axApp: AXUIElement) {
+        guard let mw = AXPrimitives.getMainWindow(axApp),
+              let btn = findAccountSettingsButton(in: mw) else { return }
+        for child in AXPrimitives.axChildren(btn) {
+            for sub in AXPrimitives.axChildren(child) {
+                for nested in AXPrimitives.axChildren(sub) where AXPrimitives.axString(nested, kAXRoleAttribute) == "AXMenu" {
+                    AXPrimitives.axCancel(nested)
+                }
+            }
+            AXPrimitives.axCancel(child)
+        }
+        AXPrimitives.axCancel(btn)
+    }
+
+    private static func buildAccountMenuEntries(items: [AXUIElement], activeLabel: String?) -> [AXAccountMenuEntry] {
+        let normalizedActive = activeLabel?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var markedActive = false
+        return items.enumerated().map { idx, item in
+            let raw = accountMenuItemRawLabel(item)
+            let fp = AccountsConfigStore.fingerprint(forMenuLabel: raw)
+            var isActive = false
+            if !markedActive, let normalizedActive, !normalizedActive.isEmpty,
+               raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == normalizedActive {
+                isActive = true
+                markedActive = true
+            }
+            return AXAccountMenuEntry(
+                index: idx,
+                fingerprint: fp,
+                label: raw.isEmpty ? nil : raw,
+                isActiveInMenu: isActive
+            )
+        }
+    }
+
+    private static func openAccountSubmenu(_ axApp: AXUIElement) throws -> (button: AXUIElement, activeLabel: String?, items: [AXUIElement]) {
+        guard var mw = AXPrimitives.getMainWindow(axApp) else {
+            throw CastorError(code: .geminiNotRunning, message: "Gemini.app main window not found", retryable: true)
+        }
+        var btn = findAccountSettingsButton(in: mw)
+        if btn == nil {
+            _ = AXPrimitives.ensureSidebarVisible(axApp)
+            if let refreshed = AXPrimitives.getMainWindow(axApp) {
+                mw = refreshed
+                btn = findAccountSettingsButton(in: mw)
+            }
+        }
+        guard let accountBtn = btn else {
+            throw CastorError(
+                code: .convUnhealthy,
+                message: "Could not locate Gemini.app 'Account and settings' AXMenuButton",
+                retryable: true
+            )
+        }
+
+        let showErr = AXUIElementPerformAction(accountBtn, kAXShowMenuAction as CFString)
+        guard showErr == .success else {
+            throw CastorError(
+                code: .internalError,
+                message: "AXShowMenu failed on 'Account and settings' (AXError \(showErr.rawValue))",
+                retryable: true
+            )
+        }
+
+        var topMenu: AXUIElement? = nil
+        _ = AXPrimitives.waitUntil(timeoutSec: 2.0, intervalMs: 25) {
+            if let found = AXPrimitives.axChildren(accountBtn).first(where: { AXPrimitives.axString($0, kAXRoleAttribute) == "AXMenu" }) {
+                topMenu = found
+                return true
+            }
+            return false
+        }
+        guard let rootMenu = topMenu else {
+            AXPrimitives.axCancel(accountBtn)
+            throw CastorError(code: .convUnhealthy, message: "Gemini.app account menu did not materialize", retryable: true)
+        }
+
+        guard let firstAccountContainer = AXPrimitives.axChildren(rootMenu).first(where: {
+            AXPrimitives.axString($0, kAXRoleAttribute) == "AXMenuItem" &&
+            !AXPrimitives.axChildren($0).isEmpty
+        }) else {
+            AXPrimitives.axCancel(rootMenu)
+            throw CastorError(code: .convUnhealthy, message: "Gemini.app account submenu container not found", retryable: true)
+        }
+        let activeContainerLabel = accountMenuItemRawLabel(firstAccountContainer)
+
+        // Open nested account list submenu if lazy
+        _ = AXUIElementPerformAction(firstAccountContainer, kAXShowMenuAction as CFString)
+        var nestedMenu: AXUIElement? = nil
+        _ = AXPrimitives.waitUntil(timeoutSec: 1.5, intervalMs: 25) {
+            if let m = AXPrimitives.axChildren(firstAccountContainer).first(where: { AXPrimitives.axString($0, kAXRoleAttribute) == "AXMenu" }) {
+                nestedMenu = m
+                return !AXPrimitives.axChildren(m).isEmpty
+            }
+            return false
+        }
+
+        guard let sub = nestedMenu else {
+            AXPrimitives.axCancel(rootMenu)
+            throw CastorError(code: .convUnhealthy, message: "Gemini.app nested account list did not open", retryable: true)
+        }
+
+        let candidates = AXPrimitives.axChildren(sub).filter { item in
+            guard AXPrimitives.axString(item, kAXRoleAttribute) == "AXMenuItem" else { return false }
+            let raw = accountMenuItemRawLabel(item)
+            guard !raw.isEmpty else { return false }
+            return !nonAccountMenuTitles.contains(raw.lowercased())
+        }
+        return (accountBtn, activeContainerLabel.isEmpty ? nil : activeContainerLabel, candidates)
     }
 }

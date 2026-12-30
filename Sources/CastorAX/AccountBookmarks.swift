@@ -80,12 +80,22 @@ public enum AccountBookmarks {
         return nil
     }
 
-    /// Parses Gemini.app `account_config` (`argo.auth.AccountManagerConfig` protobuf) field 4 (`active_user_alias`).
-    /// Supports wire types 0 (varint), 1 (64-bit), 2 (length-delimited), and 5 (32-bit).
-    public static func parseActiveUserAlias(from data: Data) -> String? {
-        let bytes = [UInt8](data)
+    private static func decodeValidAlias(from slice: ArraySlice<UInt8>) -> String? {
+        guard !slice.isEmpty,
+              let raw = String(bytes: slice, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed == raw,
+              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }) else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private static func parseNestedStoredAlias(from slice: ArraySlice<UInt8>) -> String? {
+        let bytes = Array(slice)
         var offset = 0
-        var activeAlias: String? = nil
+        var alias: String? = nil
 
         while offset < bytes.count {
             guard let tag = readProtobufVarint(bytes, offset: &offset) else { return nil }
@@ -94,14 +104,55 @@ public enum AccountBookmarks {
             guard fieldNumber > 0 else { return nil }
 
             switch wireType {
-            case 0: // varint
+            case 0:
                 guard readProtobufVarint(bytes, offset: &offset) != nil else { return nil }
-            case 1: // 64-bit
+            case 1:
                 guard bytes.count - offset >= 8 else { return nil }
+                offset += 8
+            case 2:
+                guard let lenU64 = readProtobufVarint(bytes, offset: &offset),
+                      lenU64 <= UInt64(bytes.count - offset) else { return nil }
+                let len = Int(lenU64)
+                let start = offset
+                offset += len
+                if fieldNumber == 1, let valid = decodeValidAlias(from: bytes[start..<offset]) {
+                    alias = valid
+                }
+            case 5:
+                guard bytes.count - offset >= 4 else { return nil }
+                offset += 4
+            default:
+                return nil
+            }
+        }
+        return alias
+    }
+
+    /// Parses Gemini.app `account_config` (`argo.auth.AccountManagerConfig` protobuf):
+    /// - field 4 (`active_user_alias`, last-one-wins)
+    /// - repeated field 6 (stored account entry with nested field 1 alias)
+    /// Supports wire types 0 (varint), 1 (64-bit), 2 (length-delimited), and 5 (32-bit).
+    public static func parseAccountConfig(from data: Data) -> (activeAlias: String?, storedAliases: [String]) {
+        let bytes = [UInt8](data)
+        var offset = 0
+        var activeAlias: String? = nil
+        var storedAliases: [String] = []
+
+        while offset < bytes.count {
+            guard let tag = readProtobufVarint(bytes, offset: &offset) else { return (nil, []) }
+            let fieldNumber = tag >> 3
+            let wireType = tag & 0x7
+            guard fieldNumber > 0 else { return (nil, []) }
+
+            switch wireType {
+            case 0: // varint
+                guard readProtobufVarint(bytes, offset: &offset) != nil else { return (nil, []) }
+            case 1: // 64-bit
+                guard bytes.count - offset >= 8 else { return (nil, []) }
                 offset += 8
             case 2: // length-delimited
                 guard let lenU64 = readProtobufVarint(bytes, offset: &offset),
-                      lenU64 <= UInt64(bytes.count - offset) else { return nil }
+                      lenU64 <= UInt64(bytes.count - offset) else { return (nil, []) }
                 let len = Int(lenU64)
                 let start = offset
                 offset += len
@@ -109,24 +160,78 @@ public enum AccountBookmarks {
                     if len == 0 {
                         activeAlias = nil
                     } else {
-                        guard let raw = String(bytes: bytes[start..<offset], encoding: .utf8) else { return nil }
-                        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty,
-                              trimmed == raw,
-                              trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }) else {
-                            return nil
-                        }
-                        activeAlias = trimmed
+                        guard let valid = decodeValidAlias(from: bytes[start..<offset]) else { return (nil, []) }
+                        activeAlias = valid
+                    }
+                } else if fieldNumber == 6, len > 0 {
+                    if let nestedAlias = parseNestedStoredAlias(from: bytes[start..<offset]),
+                       !storedAliases.contains(nestedAlias) {
+                        storedAliases.append(nestedAlias)
                     }
                 }
             case 5: // 32-bit
-                guard bytes.count - offset >= 4 else { return nil }
+                guard bytes.count - offset >= 4 else { return (nil, []) }
                 offset += 4
             default:
-                return nil
+                return (nil, [])
             }
         }
-        return activeAlias
+        return (activeAlias, storedAliases)
+    }
+
+    public static func parseActiveUserAlias(from data: Data) -> String? {
+        parseAccountConfig(from: data).activeAlias
+    }
+
+    public static func resolveStoredUserAliases(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        var aliases: [String] = []
+        if let cfgPath = accountConfigPath(environment: environment),
+           let data = try? Data(contentsOf: URL(fileURLWithPath: cfgPath)) {
+            let parsed = parseAccountConfig(from: data)
+            for a in parsed.storedAliases where !aliases.contains(a) {
+                aliases.append(a)
+            }
+            if let active = parsed.activeAlias, !active.isEmpty, !aliases.contains(active) {
+                aliases.append(active)
+            }
+        }
+        if let override = environment[GeminiConstants.envUserAliasOverride]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty, !aliases.contains(override) {
+            aliases.append(override)
+        }
+        if aliases.isEmpty {
+            let path = plistPath(environment: environment)
+            if let dict = NSDictionary(contentsOfFile: path) {
+                let keys = (dict.allKeys as? [String] ?? []).sorted()
+                let suffix = GeminiConstants.connectedFoldersPlistKeySuffix
+                for key in keys where key.count > suffix.count && key.hasSuffix(suffix) {
+                    if dict[key] is [String: Data] {
+                        let alias = String(key.dropLast(suffix.count))
+                        if !alias.isEmpty, !aliases.contains(alias) {
+                            aliases.append(alias)
+                        }
+                    }
+                }
+            }
+        }
+        return aliases
+    }
+
+    public static func readAllAccountConnectedFolders(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: [String]] {
+        let aliases = resolveStoredUserAliases(environment: environment)
+        let path = plistPath(environment: environment)
+        guard let dict = NSDictionary(contentsOfFile: path) else {
+            return Dictionary(uniqueKeysWithValues: aliases.map { ($0, []) })
+        }
+        var result: [String: [String]] = [:]
+        for alias in aliases {
+            result[alias] = extractAuthorizedConnectedFolders(in: dict, activeUserAlias: alias, environment: environment)
+        }
+        return result
     }
 
     public static func resolveActiveUserAlias(
@@ -173,10 +278,27 @@ public enum AccountBookmarks {
     ) -> [String] {
         let path = plistPath(environment: environment)
         guard let dict = NSDictionary(contentsOfFile: path) else { return [] }
+        return extractAuthorizedConnectedFolders(in: dict, activeUserAlias: activeUserAlias, environment: environment)
+    }
+
+    private static func extractAuthorizedConnectedFolders(
+        in dict: NSDictionary,
+        activeUserAlias: String?,
+        environment: [String: String]
+    ) -> [String] {
         var paths: Set<String> = []
 
         for bms in connectedFolderBookmarkDicts(in: dict, activeUserAlias: activeUserAlias) {
             for (_, data) in bms {
+                // Check resourceValues first to avoid macOS 27.3 "sandbox_extension_consume failed: 22" stderr spam.
+                if let vals = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: data),
+                   let rawPath = vals.path, !rawPath.isEmpty {
+                    let p = canonicalPath(rawPath)
+                    if isAllowedMountRoot(p) && FileManager.default.fileExists(atPath: p) {
+                        paths.insert(p)
+                        continue
+                    }
+                }
                 var isStale = false
                 if let url = try? URL(
                     resolvingBookmarkData: data,
@@ -186,12 +308,6 @@ public enum AccountBookmarks {
                 ), !isStale {
                     let p = canonicalPath(url.path)
                     if isAllowedMountRoot(p) {
-                        paths.insert(p)
-                    }
-                } else if let vals = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: data),
-                          let rawPath = vals.path, !rawPath.isEmpty {
-                    let p = canonicalPath(rawPath)
-                    if isAllowedMountRoot(p) && FileManager.default.fileExists(atPath: p) {
                         paths.insert(p)
                     }
                 }

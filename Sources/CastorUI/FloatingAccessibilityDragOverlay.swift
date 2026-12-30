@@ -79,23 +79,23 @@ public final class DraggableAppRowNSView: NSView, NSDraggingSource {
 
         let fillColor: NSColor
         if isDraggingNow {
-            fillColor = NSColor(calibratedRed: 0.14, green: 0.22, blue: 0.36, alpha: 0.92)
+            fillColor = NSColor.controlAccentColor.withAlphaComponent(0.14)
         } else if isHovered {
-            fillColor = NSColor(calibratedWhite: 1.0, alpha: 0.085)
+            fillColor = NSColor.labelColor.withAlphaComponent(0.06)
         } else {
-            fillColor = NSColor(calibratedWhite: 1.0, alpha: 0.045)
+            fillColor = NSColor.controlBackgroundColor.withAlphaComponent(0.75)
         }
         fillColor.setFill()
         cardPath.fill()
 
         let strokeColor: NSColor
         if isDraggingNow || isHovered {
-            strokeColor = NSColor(calibratedRed: 0.34, green: 0.86, blue: 1.00, alpha: 0.78)
+            strokeColor = NSColor.controlAccentColor.withAlphaComponent(0.70)
         } else {
-            strokeColor = NSColor(calibratedWhite: 1.0, alpha: 0.22)
+            strokeColor = NSColor.separatorColor
         }
         strokeColor.setStroke()
-        cardPath.lineWidth = isHovered || isDraggingNow ? 1.25 : 1.0
+        cardPath.lineWidth = isHovered || isDraggingNow ? 1.25 : 0.75
         cardPath.stroke()
 
         let iconSize: CGFloat = 24
@@ -115,7 +115,7 @@ public final class DraggableAppRowNSView: NSView, NSDraggingSource {
         let title = "Castor" as NSString
         let titleAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
-            .foregroundColor: NSColor.white.withAlphaComponent(isDraggingNow ? 0.72 : 0.96),
+            .foregroundColor: NSColor.labelColor.withAlphaComponent(isDraggingNow ? 0.72 : 1.0),
         ]
         let titleSize = title.size(withAttributes: titleAttrs)
         let titleOrigin = NSPoint(
@@ -128,8 +128,8 @@ public final class DraggableAppRowNSView: NSView, NSDraggingSource {
             ? L("Drop in list ↑", zh: "拖放至上方列表 ↑")
             : L("Drag ↑", zh: "向上拖拽 ↑")) as NSString
         let hintColor = (isHovered || isDraggingNow)
-            ? NSColor(calibratedRed: 0.34, green: 0.86, blue: 1.00, alpha: 0.92)
-            : NSColor.white.withAlphaComponent(0.45)
+            ? NSColor.controlAccentColor
+            : NSColor.secondaryLabelColor
         let hintAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 11, weight: .medium),
             .foregroundColor: hintColor,
@@ -156,10 +156,10 @@ public final class DraggableAppRowNSView: NSView, NSDraggingSource {
         dragImage.lockFocus()
         let pillRect = NSRect(origin: .zero, size: pillSize).insetBy(dx: 0.5, dy: 0.5)
         let pillPath = NSBezierPath(roundedRect: pillRect, xRadius: 10, yRadius: 10)
-        NSColor(calibratedRed: 0.08, green: 0.11, blue: 0.22, alpha: 0.95).setFill()
+        NSColor.windowBackgroundColor.withAlphaComponent(0.96).setFill()
         pillPath.fill()
-        NSColor(calibratedRed: 0.34, green: 0.86, blue: 1.00, alpha: 0.85).setStroke()
-        pillPath.lineWidth = 1.2
+        NSColor.controlAccentColor.withAlphaComponent(0.85).setStroke()
+        pillPath.lineWidth = 1.0
         pillPath.stroke()
 
         iconImage.draw(
@@ -171,7 +171,7 @@ public final class DraggableAppRowNSView: NSView, NSDraggingSource {
         let pillTitle = "Castor" as NSString
         let pillAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13.5, weight: .semibold),
-            .foregroundColor: NSColor.white,
+            .foregroundColor: NSColor.labelColor,
         ]
         let pillTitleSize = pillTitle.size(withAttributes: pillAttrs)
         pillTitle.draw(
@@ -309,8 +309,8 @@ public struct FloatingAccessibilityDragHUDView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .top, spacing: 10) {
                     Image(systemName: "arrow.up")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(Color(red: 0.28, green: 0.64, blue: 1.00))
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(ConsolePalette.accent)
                         .offset(y: bobOffset)
                         .padding(.top, 2)
 
@@ -318,8 +318,8 @@ public struct FloatingAccessibilityDragHUDView: View {
                         "Drag and drop Castor into the Accessibility list above",
                         zh: "将 Castor 拖放到上方的「辅助功能」列表中"
                     ))
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.95))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(ConsolePalette.textPrimary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
 
@@ -328,7 +328,7 @@ public struct FloatingAccessibilityDragHUDView: View {
                     Button(action: onDismiss) {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(ConsolePalette.textMuted)
                             .frame(width: 22, height: 22)
                             .contentShape(Rectangle())
                     }
@@ -345,26 +345,20 @@ public struct FloatingAccessibilityDragHUDView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 15)
             .frame(width: Self.size.width, height: Self.size.height)
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(Color(red: 0.082, green: 0.098, blue: 0.145).opacity(0.96))
-
-                    RadialGradient(
-                        colors: [Color(red: 0.34, green: 0.86, blue: 1.00).opacity(0.11), .clear],
-                        center: .topLeading,
-                        startRadius: 8,
-                        endRadius: 210
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .background {
+                if isSnapshot {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(ConsolePalette.hudFallback)
+                } else {
+                    NativeVisualEffectView(material: .hudWindow, blendingMode: .behindWindow)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-            )
+            }
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.20), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(ConsolePalette.controlBorder, lineWidth: 0.75)
             )
         }
-        .preferredColorScheme(.dark)
     }
 
     private var snapshotRow: some View {
@@ -376,22 +370,22 @@ public struct FloatingAccessibilityDragHUDView: View {
 
             Text("Castor")
                 .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.96))
+                .foregroundStyle(ConsolePalette.textPrimary)
 
             Spacer()
 
             Text(L("Drag ↑", zh: "向上拖拽 ↑"))
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(ConsolePalette.textSecondary)
         }
         .padding(.horizontal, 12)
         .frame(height: 44)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.white.opacity(0.045))
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(ConsolePalette.groupedSurface)
                 .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(ConsolePalette.controlBorder, lineWidth: 0.75)
                 )
         )
     }
@@ -503,7 +497,6 @@ public final class FloatingAccessibilityDragController {
         p.hasShadow = true
         p.isMovable = false
         p.isMovableByWindowBackground = false
-        p.appearance = NSAppearance(named: .darkAqua)
         p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
         self.panel = p
     }

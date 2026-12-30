@@ -285,47 +285,55 @@ internal enum ConsoleInlineMarkdown {
         baseColor: Color = ConsolePalette.textPrimary
     ) -> Text {
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        guard var attributed = try? AttributedString(markdown: raw, options: options) else {
+        guard let attributed = try? AttributedString(markdown: raw, options: options) else {
             return Text(raw)
                 .font(.system(size: baseSize, weight: baseWeight))
                 .foregroundStyle(baseColor)
         }
 
+        var padded = AttributedString()
         for run in attributed.runs {
-            let range = run.range
+            let slice = attributed[run.range]
             let intent = run.inlinePresentationIntent ?? []
 
             if intent.contains(.code) {
-                attributed[range].font = .system(size: max(10.5, baseSize - 0.5), weight: .medium, design: .monospaced)
-                attributed[range].foregroundColor = ConsolePalette.cyanGlow
-                attributed[range].backgroundColor = Color.white.opacity(0.08)
+                var codeAttr = AttributedString("\u{2009}" + String(slice.characters) + "\u{2009}")
+                codeAttr.font = .system(size: max(10.5, baseSize - 0.5), weight: .medium, design: .monospaced)
+                codeAttr.foregroundColor = ConsolePalette.textPrimary
+                codeAttr.backgroundColor = ConsolePalette.subsurface
+                codeAttr.link = run.link
+                padded.append(codeAttr)
             } else if run.link != nil {
+                var linkAttr = AttributedString(slice)
                 var weight = baseWeight
                 if intent.contains(.stronglyEmphasized) {
                     weight = .semibold
                 }
                 if intent.contains(.emphasized) {
-                    attributed[range].font = .system(size: baseSize, weight: weight).italic()
+                    linkAttr.font = .system(size: baseSize, weight: weight).italic()
                 } else {
-                    attributed[range].font = .system(size: baseSize, weight: weight)
+                    linkAttr.font = .system(size: baseSize, weight: weight)
                 }
-                attributed[range].foregroundColor = ConsolePalette.cyanGlow
-                attributed[range].underlineStyle = .single
+                linkAttr.foregroundColor = ConsolePalette.accent
+                linkAttr.underlineStyle = .single
+                padded.append(linkAttr)
             } else {
+                var textAttr = AttributedString(slice)
                 var weight = baseWeight
                 if intent.contains(.stronglyEmphasized) {
                     weight = .semibold
                 }
                 if intent.contains(.emphasized) {
-                    attributed[range].font = .system(size: baseSize, weight: weight).italic()
+                    textAttr.font = .system(size: baseSize, weight: weight).italic()
                 } else {
-                    attributed[range].font = .system(size: baseSize, weight: weight)
+                    textAttr.font = .system(size: baseSize, weight: weight)
                 }
-                attributed[range].foregroundColor = baseColor
+                textAttr.foregroundColor = baseColor
+                padded.append(textAttr)
             }
         }
 
-        return Text(attributed)
+        return Text(padded)
     }
 }
 
@@ -380,9 +388,7 @@ internal struct ConsoleMarkdownView: View {
                 ConsoleInlineMarkdown.text(text, baseSize: size, baseWeight: .bold, baseColor: ConsolePalette.textPrimary)
                     .textSelection(.enabled)
                 if level <= 2 && !compact {
-                    Rectangle()
-                        .fill(ConsolePalette.subtleDivider)
-                        .frame(height: 1)
+                    ConsoleHairline()
                 }
             }
             .padding(.top, isFirst ? 0 : 4)
@@ -391,7 +397,7 @@ internal struct ConsoleMarkdownView: View {
             ConsoleInlineMarkdown.text(
                 text,
                 baseSize: baseFontSize,
-                baseColor: compact ? ConsolePalette.textSecondary : Color.white.opacity(0.90)
+                baseColor: compact ? ConsolePalette.textSecondary : ConsolePalette.textPrimary
             )
             .lineSpacing(4.5)
             .fixedSize(horizontal: false, vertical: true)
@@ -405,20 +411,20 @@ internal struct ConsoleMarkdownView: View {
 
                 if ordered {
                     Text(marker)
-                        .font(.system(size: baseFontSize - 0.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(ConsolePalette.cyanGlow.opacity(0.90))
+                        .font(.system(size: baseFontSize - 0.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(ConsolePalette.textSecondary)
                         .frame(minWidth: 18, alignment: .trailing)
                 } else {
                     Circle()
-                        .fill(ConsolePalette.cyanGlow.opacity(0.85))
-                        .frame(width: 5, height: 5)
-                        .padding(.top, 6.5)
+                        .fill(ConsolePalette.textMuted)
+                        .frame(width: 4.5, height: 4.5)
+                        .padding(.top, 7)
                 }
 
                 ConsoleInlineMarkdown.text(
                     text,
                     baseSize: baseFontSize,
-                    baseColor: compact ? ConsolePalette.textSecondary : Color.white.opacity(0.90)
+                    baseColor: compact ? ConsolePalette.textSecondary : ConsolePalette.textPrimary
                 )
                 .lineSpacing(4.0)
                 .fixedSize(horizontal: false, vertical: true)
@@ -427,22 +433,17 @@ internal struct ConsoleMarkdownView: View {
 
         case .blockquote(let text):
             HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(ConsolePalette.cyanGlow.opacity(0.65))
-                    .frame(width: 3)
+                RoundedRectangle(cornerRadius: 1.25)
+                    .fill(ConsolePalette.controlBorder)
+                    .frame(width: 2.5)
 
                 ConsoleInlineMarkdown.text(text, baseSize: baseFontSize, baseColor: ConsolePalette.textSecondary)
                     .lineSpacing(3.5)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 2)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(ConsolePalette.cyanGlow.opacity(0.06))
-            )
 
         case .codeBlock(let language, let code):
             let blockKey = "\(compact ? "brief" : "result")-code-\(index)"
@@ -461,62 +462,50 @@ internal struct ConsoleMarkdownView: View {
             )
 
         case .table(let headers, let rows):
-            ScrollView(.horizontal, showsIndicators: true) {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    GridRow {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { colIdx, header in
-                            ConsoleInlineMarkdown.text(header, baseSize: 11.5, baseWeight: .bold, baseColor: ConsolePalette.cyanGlow)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 8)
-                                .frame(minWidth: 132, maxWidth: 320, alignment: .leading)
-                                .textSelection(.enabled)
-                            if colIdx + 1 < headers.count {
-                                Rectangle()
-                                    .fill(ConsolePalette.subtleDivider)
-                                    .frame(width: 1)
-                                    .gridCellUnsizedAxes(.vertical)
-                            }
-                        }
-                    }
-                    .background(Color.white.opacity(0.055))
-
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        Rectangle()
-                            .fill(ConsolePalette.subtleDivider)
-                            .frame(height: 1)
-                            .gridCellUnsizedAxes(.horizontal)
-                        GridRow {
-                            ForEach(0..<headers.count, id: \.self) { colIdx in
-                                let value = colIdx < row.count ? row[colIdx] : ""
-                                ConsoleInlineMarkdown.text(value, baseSize: 12, baseColor: ConsolePalette.textPrimary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .frame(minWidth: 132, maxWidth: 320, alignment: .leading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .textSelection(.enabled)
-                                if colIdx + 1 < headers.count {
-                                    Rectangle()
-                                        .fill(ConsolePalette.subtleDivider)
-                                        .frame(width: 1)
-                                        .gridCellUnsizedAxes(.vertical)
-                                }
-                            }
-                        }
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
+                GridRow {
+                    ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                        ConsoleInlineMarkdown.text(header, baseSize: 11.5, baseWeight: .semibold, baseColor: ConsolePalette.textSecondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.black.opacity(0.28))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
-                )
+                .background(ConsolePalette.subsurface)
+
+                ConsoleHairline()
+                    .gridCellUnsizedAxes(.horizontal)
+
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
+                    GridRow {
+                        ForEach(0..<headers.count, id: \.self) { colIdx in
+                            let value = colIdx < row.count ? row[colIdx] : ""
+                            ConsoleInlineMarkdown.text(value, baseSize: 12, baseColor: ConsolePalette.textPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .background(rowIdx % 2 == 1 ? ConsolePalette.subsurface.opacity(0.45) : Color.clear)
+
+                    if rowIdx + 1 < rows.count {
+                        ConsoleHairline()
+                            .gridCellUnsizedAxes(.horizontal)
+                    }
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(ConsolePalette.hairline, lineWidth: 0.5)
+            )
 
         case .divider:
-            Rectangle()
-                .fill(ConsolePalette.subtleDivider)
-                .frame(height: 1)
+            ConsoleHairline()
                 .padding(.vertical, 2)
         }
     }
@@ -532,8 +521,8 @@ private struct MarkdownCodeBlockView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text((language?.isEmpty == false ? language! : "code").uppercased())
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .tracking(0.7)
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.5)
                     .foregroundStyle(ConsolePalette.textMuted)
 
                 Spacer()
@@ -545,29 +534,27 @@ private struct MarkdownCodeBlockView: View {
                         Image(systemName: isCopied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 9))
                         Text(isCopied ? L("Copied", zh: "已复制") : L("Copy", zh: "复制"))
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.system(size: 10, weight: .medium))
                     }
-                    .foregroundStyle(isCopied ? ConsolePalette.emerald : ConsolePalette.textSecondary)
+                    .foregroundStyle(isCopied ? ConsolePalette.success : ConsolePalette.textSecondary)
                     .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(isCopied ? ConsolePalette.emerald.opacity(0.14) : Color.white.opacity(0.08)))
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(isCopied ? ConsolePalette.success.opacity(0.12) : ConsolePalette.controlFill))
                     .contentShape(Capsule())
                 }
                 .contentShape(Capsule())
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(Color.white.opacity(0.04))
+            .padding(.vertical, 5.5)
+            .background(ConsolePalette.controlFill)
 
-            Rectangle()
-                .fill(ConsolePalette.subtleDivider)
-                .frame(height: 1)
+            ConsoleHairline()
 
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(code)
                     .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.92))
+                    .foregroundStyle(ConsolePalette.textPrimary)
                     .lineSpacing(3)
                     .textSelection(.enabled)
                     .padding(11)
@@ -575,9 +562,9 @@ private struct MarkdownCodeBlockView: View {
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.black.opacity(0.42))
-                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(ConsolePalette.cardBorder, lineWidth: 1))
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(ConsolePalette.codeBlockBg)
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ConsolePalette.hairline, lineWidth: 0.5))
         )
     }
 }

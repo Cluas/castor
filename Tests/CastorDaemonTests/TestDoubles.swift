@@ -185,11 +185,13 @@ actor MockAXDriver: AXDriving {
     var deleteCalls: [String] = []
     var renameCalls: [(convId: String, title: String)] = []
     var attentionCalls: [String] = []
+    var answerCalls: [(convId: String, expectTitle: String, buttonLabel: String)] = []
     var restartCount: Int = 0
 
     var dispatchErrorQueue: [CastorError] = []
     var continueErrorQueue: [CastorError] = []
     var attentionBehavior: (@Sendable (String) -> AXAttentionActionResult)?
+    var answerBehavior: (@Sendable (String, String, String) -> Bool)?
     var draftInfo = AXDraftInfo(composerReady: true, hasDraft: false, draftLength: 0, draftText: nil)
     var deleteFailConvIds: Set<String> = []
     var deleteBehavior: (@Sendable (String) async throws -> Bool)?
@@ -198,9 +200,14 @@ actor MockAXDriver: AXDriving {
     var listModelsError: Error? = nil
     var listModelsCallCount: Int = 0
     var onContinueHook: (@Sendable (ContinueCall) -> AXContinueResult)?
+    var foldersByAccount: [String: [String]] = [:]
+    var switchAccountCalls: [(targetAlias: String, preferredFingerprint: String?, preferredIndex: Int?)] = []
+    var switchAccountError: Error? = nil
 
-    init(connectedFolders: [String] = [], activeUserAlias: String = "tester") {
+    init(connectedFolders: [String] = [], activeUserAlias: String = "tester", storedUserAliases: [String] = []) {
         let canonicalFolders = connectedFolders.map { CastorPaths.canonicalPath($0) }
+        let aliases = storedUserAliases.isEmpty ? [activeUserAlias] : storedUserAliases
+        self.foldersByAccount = [activeUserAlias: canonicalFolders]
         self.state = AXSystemState(
             tccTrusted: true,
             geminiInstalled: true,
@@ -211,8 +218,26 @@ actor MockAXDriver: AXDriving {
             screenLocked: false,
             displayAsleep: false,
             activeUserAlias: activeUserAlias,
+            storedUserAliases: aliases,
             connectedFolders: canonicalFolders
         )
+    }
+
+    func configureMultiAccount(
+        activeAlias: String,
+        storedAliases: [String],
+        foldersByAccount: [String: [String]],
+        switchError: Error? = nil
+    ) {
+        var canonMap: [String: [String]] = [:]
+        for (k, v) in foldersByAccount {
+            canonMap[k] = v.map { CastorPaths.canonicalPath($0) }
+        }
+        self.foldersByAccount = canonMap
+        self.switchAccountError = switchError
+        self.state.activeUserAlias = activeAlias
+        self.state.storedUserAliases = storedAliases
+        self.state.connectedFolders = canonMap[activeAlias] ?? []
     }
 
     func setAvailableModels(_ models: [String], current: String? = nil, error: Error? = nil) {
@@ -479,6 +504,29 @@ actor MockAXDriver: AXDriving {
         return AXAttentionActionResult(convId: convId, toolAllowed: "run_shell", backupSkipped: false, stillNeedsAttention: false)
     }
 
+    func setAnswerBehavior(_ fn: (@Sendable (String, String, String) -> Bool)?) {
+        answerBehavior = fn
+    }
+
+    func answerConfirmation(convId: String, expectTitle: String, buttonLabel: String) async throws -> Bool {
+        answerCalls.append((convId: convId, expectTitle: expectTitle, buttonLabel: buttonLabel))
+        if let behavior = answerBehavior {
+            let ok = behavior(convId, expectTitle, buttonLabel)
+            if ok, var snap = sidebarConvs[convId] {
+                snap.needsAttention = false
+                snap.isBusy = true
+                sidebarConvs[convId] = snap
+            }
+            return ok
+        }
+        if var snap = sidebarConvs[convId] {
+            snap.needsAttention = false
+            snap.isBusy = true
+            sidebarConvs[convId] = snap
+        }
+        return true
+    }
+
     func inspectComposerDraft(includeText: Bool) async throws -> AXDraftInfo {
         if includeText {
             return draftInfo
@@ -508,6 +556,56 @@ actor MockAXDriver: AXDriving {
         state.geminiRunning = true
         state.geminiUptimeSec = 1
         state.geminiRssBytes = 200 * 1024 * 1024
+    }
+
+    func allAccountConnectedFolders() async -> [String: [String]] {
+        if !foldersByAccount.isEmpty {
+            return foldersByAccount
+        }
+        guard let alias = state.activeUserAlias else { return [:] }
+        return [alias: state.connectedFolders]
+    }
+
+    func inspectAccountMenu() async throws -> [AXAccountMenuEntry] {
+        let active = state.activeUserAlias
+        return state.storedUserAliases.enumerated().map { idx, alias in
+            let email = "\(alias)@example.com"
+            return AXAccountMenuEntry(
+                index: idx,
+                fingerprint: AccountsConfigStore.fingerprint(forMenuLabel: email),
+                label: email,
+                isActiveInMenu: alias == active
+            )
+        }
+    }
+
+    func switchAccount(
+        targetAlias: String,
+        preferredFingerprint: String?,
+        preferredIndex: Int?
+    ) async throws -> AXAccountSwitchResult {
+        switchAccountCalls.append((targetAlias, preferredFingerprint, preferredIndex))
+        if let err = switchAccountError {
+            throw err
+        }
+        let prev = state.activeUserAlias
+        state.activeUserAlias = targetAlias
+        state.connectedFolders = foldersByAccount[targetAlias] ?? []
+        return AXAccountSwitchResult(
+            switched: prev != targetAlias,
+            previousAlias: prev,
+            activeAlias: targetAlias,
+            message: "Switched to \(targetAlias)",
+            discoveredEntries: state.storedUserAliases.enumerated().map { idx, alias in
+                let email = "\(alias)@example.com"
+                return AXAccountMenuEntry(
+                    index: idx,
+                    fingerprint: AccountsConfigStore.fingerprint(forMenuLabel: email),
+                    label: email,
+                    isActiveInMenu: alias == targetAlias
+                )
+            }
+        )
     }
 }
 

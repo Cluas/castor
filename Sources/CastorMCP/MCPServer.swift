@@ -29,6 +29,7 @@ public final class MCPServer: @unchecked Sendable {
     private let stateLock = NSLock()
 
     private var negotiatedProtocolVersion: String = "2024-11-05"
+    private var clientSupportsElicitation: Bool = false
     private var mcpTasks: [String: MCPTaskMeta] = [:]
     private var backgroundWatchers: [String: Task<Void, Never>] = [:]
 
@@ -316,9 +317,11 @@ public final class MCPServer: @unchecked Sendable {
         } else {
             chosen = "2025-11-25"
         }
+        let supportsElicitation = (params?["capabilities"]?["elicitation"]?.objectValue != nil)
 
         stateLock.withLock {
             negotiatedProtocolVersion = chosen
+            clientSupportsElicitation = supportsElicitation
         }
 
         var response: [String: JSONValue] = [
@@ -393,6 +396,7 @@ public final class MCPServer: @unchecked Sendable {
                         "wait_seconds": .object(["type": .string("number"), "description": .string("Max seconds to wait synchronously (> 0).")]),
                         "allow_folder_menu": .object(["type": .string("boolean"), "description": .string("Allow creating a new conversation via folder menu.")]),
                         "ephemeral": .object(["type": .string("boolean"), "description": .string("If true, automatically retire and delete the Gemini.app conversation after task completion.")]),
+                        "account": .object(["type": .string("string"), "description": .string("Optional target Gemini account alias/nickname or 'auto' (default adaptive routing & failover).")]),
                     ]),
                     "required": .array(dispatchRequired),
                 ]),
@@ -452,10 +456,35 @@ public final class MCPServer: @unchecked Sendable {
             ]),
             .object([
                 "name": .string("pool_status"),
-                "description": .string("Inspect the Gemini.app conversation slot pool status."),
+                "description": .string("Inspect the Gemini.app conversation slot pool and signed-in multi-account status."),
                 "inputSchema": .object([
                     "type": .string("object"),
                     "properties": .object([:]),
+                ]),
+            ]),
+            .object([
+                "name": .string("switch_account"),
+                "description": .string("Safely switch Gemini.app to another signed-in Google account (by alias like 'user2' or custom nickname). Waits cleanly for active tasks to drain by default instead of interrupting execution."),
+                "inputSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "account": .object(["type": .string("string"), "description": .string("Target account alias (e.g. 'user2') or custom nickname.")]),
+                        "wait_for_idle": .object(["type": .string("boolean"), "description": .string("If true (default), queue safe drain switch when active account has running tasks.")]),
+                    ]),
+                    "required": .array([.string("account")]),
+                ]),
+            ]),
+            .object([
+                "name": .string("respond"),
+                "description": .string("Answer a pending Gemini confirmation card reported by status(task_id) (for example folder access or a tool confirmation). Show the question to the user first; pass choice='allow', 'deny', or the exact card button label. Permanent 'always' folder approvals require Castor Console, CLI `castor respond --choice always`, or MCP elicitation."),
+                "inputSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "task_id": .object(["type": .string("string"), "description": .string("Task ID waiting for confirmation.")]),
+                        "choice": .object(["type": .string("string"), "description": .string("allow, deny, or an explicit button label from pending_confirmation.options.")]),
+                        "confirmation_id": .object(["type": .string("string"), "description": .string("Optional pending_confirmation.id guard to avoid answering a different prompt.")]),
+                    ]),
+                    "required": .array([.string("task_id"), .string("choice")]),
                 ]),
             ]),
         ]
@@ -509,6 +538,10 @@ public final class MCPServer: @unchecked Sendable {
             return try await handleToolStatus(arguments: arguments, era: era)
         case "pool_status":
             return try await handleToolPoolStatus(arguments: arguments, era: era)
+        case "switch_account":
+            return try await handleToolSwitchAccount(arguments: arguments, era: era)
+        case "respond":
+            return try await handleToolRespond(arguments: arguments, era: era)
         default:
             throw RPCError(-32602, "Invalid params: unknown tool '\(toolName)'")
         }
@@ -585,6 +618,7 @@ public final class MCPServer: @unchecked Sendable {
         let background = try optionalBool(arguments, key: "background") ?? false
         let allowFolderMenu = try optionalBool(arguments, key: "allow_folder_menu")
         let ephemeral = try optionalBool(arguments, key: "ephemeral")
+        let account = try optionalNonEmptyString(arguments, key: "account")
 
         let timeoutSec = try parseTimeoutSeconds(arguments: arguments)
         let waitSec = try optionalPositiveNumber(arguments, key: "wait_seconds")
@@ -596,7 +630,8 @@ public final class MCPServer: @unchecked Sendable {
             timeoutSec: timeoutSec,
             convTitle: convTitle,
             allowFolderMenu: allowFolderMenu,
-            ephemeral: ephemeral
+            ephemeral: ephemeral,
+            account: account
         )
 
         do {
@@ -807,13 +842,29 @@ public final class MCPServer: @unchecked Sendable {
             } else {
                 visibleSlots = status.slots
             }
-            let filteredStatus = PoolStatusResult(accountAlias: status.accountAlias, slots: visibleSlots)
+            let filteredStatus = PoolStatusResult(
+                accountAlias: status.accountAlias,
+                slots: visibleSlots,
+                accounts: status.accounts,
+                pendingAccountSwitch: status.pendingAccountSwitch
+            )
             let lines = visibleSlots.map { slot in
                 "- \(slot.convId) [\(slot.status.rawValue)] mount=\(slot.mountDir) turns=\(slot.turns)"
             }
             var text = lines.isEmpty
                 ? "Pool (\(status.accountAlias)): 0 slots."
                 : "Pool (\(status.accountAlias)):\n" + lines.joined(separator: "\n")
+            if let accounts = status.accounts, !accounts.isEmpty {
+                let acctLines = accounts.map { a in
+                    let folders = a.authorizedFolders.isEmpty ? "none" : a.authorizedFolders.joined(separator: ", ")
+                    let cd = a.cooldownReason.map { " cooldown=\"\($0)\"" } ?? ""
+                    return "- \(a.nickname) (\(a.alias)) [\(a.status)] active=\(a.activeTaskCount) slots=\(a.idleSlotCount)\(cd) folders=[\(folders)]"
+                }
+                text += "\nAccounts:\n" + acctLines.joined(separator: "\n")
+            }
+            if let pending = status.pendingAccountSwitch {
+                text += "\nPending switch: \(pending.fromAlias) -> \(pending.targetAlias) (\(pending.reason))"
+            }
             if let allowed = policy.allowedFolders {
                 text += "\nAllowed LAN workspaces: \(allowed.isEmpty ? "(none)" : allowed.joined(separator: ", "))"
                 if let def = policy.defaultWorkspaceDir, !def.isEmpty {
@@ -823,6 +874,65 @@ public final class MCPServer: @unchecked Sendable {
             return makeToolSuccessResult(
                 text: text,
                 structured: try JSONValue.encodeToValue(filteredStatus),
+                era: era
+            )
+        } catch let castorErr as CastorError {
+            return makeToolErrorResult(castorErr, era: era)
+        }
+    }
+
+    private func handleToolSwitchAccount(arguments: [String: JSONValue], era: String) async throws -> JSONValue {
+        let account = try requireNonEmptyString(arguments, key: "account")
+        let waitForIdle = try optionalBool(arguments, key: "wait_for_idle") ?? true
+        do {
+            let res: AccountSwitchResult = try await client.callTyped(
+                method: "account.switch",
+                params: AccountSwitchParams(account: account, waitForIdle: waitForIdle, reason: "MCP switch_account"),
+                timeoutSec: 30.0
+            )
+            return makeToolSuccessResult(
+                text: res.message,
+                structured: try JSONValue.encodeToValue(res),
+                era: era
+            )
+        } catch let castorErr as CastorError {
+            return makeToolErrorResult(castorErr, era: era)
+        }
+    }
+
+    private func handleToolRespond(arguments: [String: JSONValue], era: String) async throws -> JSONValue {
+        let taskId = try requireNonEmptyString(arguments, key: "task_id")
+        let choice = try requireNonEmptyString(arguments, key: "choice")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let confirmationId = try optionalNonEmptyString(arguments, key: "confirmation_id")
+
+        if choice == "always" {
+            return makeToolErrorResult(
+                CastorError(
+                    code: .invalidArgs,
+                    message: "\"always\" permanently trusts folders and requires user confirmation via Castor Console, `castor respond --task-id \(taskId) --choice always`, or an MCP elicitation prompt. Use choice=\"allow\" for a one-time grant."
+                ),
+                era: era
+            )
+        }
+
+        do {
+            if let policyErr = try await ensureTaskAccessibleInPolicy(taskId) {
+                return makeToolErrorResult(policyErr, era: era)
+            }
+            let res: TaskRespondResult = try await client.callTyped(
+                method: "task.respond",
+                params: TaskRespondParams(
+                    taskId: taskId,
+                    choice: choice,
+                    confirmationId: confirmationId,
+                    source: "mcp"
+                ),
+                timeoutSec: 30.0
+            )
+            return makeToolSuccessResult(
+                text: res.message,
+                structured: try JSONValue.encodeToValue(res),
                 era: era
             )
         } catch let castorErr as CastorError {
@@ -985,8 +1095,23 @@ public final class MCPServer: @unchecked Sendable {
         }
 
         let meta = stateLock.withLock { mcpTasks[taskId] }
+        let reqSupportsElicitation = (params?["_meta"]?["clientCapabilities"]?["elicitation"]?.objectValue != nil)
+            || stateLock.withLock { clientSupportsElicitation }
 
         var taskDict = makeMCPTaskDict(task: detail.task, meta: meta)
+        if !detail.task.phase.isTerminal, let pending = detail.pendingConfirmation {
+            if reqSupportsElicitation {
+                taskDict["status"] = .string("input_required")
+                taskDict["statusMessage"] = .string("Gemini confirmation required: \(pending.title)")
+                taskDict["inputRequests"] = .object([
+                    Self.inputRequestKey(taskId: taskId, pending: pending): Self.makeElicitationRequest(pending: pending),
+                ])
+            } else {
+                taskDict["statusMessage"] = .string(
+                    "Gemini confirmation required: \(pending.title). Ask the user and call respond(task_id=\"\(taskId)\", choice=...) with one of: \(pending.options.joined(separator: ", "))."
+                )
+            }
+        }
         attachServerInfoMetaIfNeeded(&taskDict, era: era)
         return .object(taskDict)
     }
@@ -1067,6 +1192,51 @@ public final class MCPServer: @unchecked Sendable {
             throw RPCError(-32602, "Invalid params: expected object for tasks/update")
         }
         let taskId = try requireNonEmptyString(obj, key: "taskId")
+        if let policyErr = try await ensureTaskAccessibleInPolicy(taskId) {
+            throw RPCError(-32000, policyErr.message)
+        }
+
+        if let responses = obj["inputResponses"]?.objectValue {
+            let detail: TaskDetailResult = try await client.callTyped(
+                method: "task.get",
+                params: TaskGetParams(taskId: taskId),
+                timeoutSec: 15.0
+            )
+            if let pending = detail.pendingConfirmation,
+               let respObj = responses[Self.inputRequestKey(taskId: taskId, pending: pending)]?.objectValue {
+                let action = respObj["action"]?.stringValue ?? ""
+                var chosen: String? = nil
+                if action == "accept" {
+                    let content = respObj["content"]?.objectValue ?? [:]
+                    chosen = content["choice"]?.stringValue
+                        ?? content.values.compactMap(\.stringValue).first
+                } else if action == "decline", pending.options.contains("deny") {
+                    chosen = "deny"
+                }
+                if let chosen, !chosen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let _: TaskRespondResult = try await client.callTyped(
+                        method: "task.respond",
+                        params: TaskRespondParams(
+                            taskId: taskId,
+                            choice: chosen,
+                            confirmationId: pending.id,
+                            source: "mcp-elicitation"
+                        ),
+                        timeoutSec: 30.0
+                    )
+                }
+            }
+            let updatedDetail: TaskDetailResult = try await client.callTyped(
+                method: "task.get",
+                params: TaskGetParams(taskId: taskId),
+                timeoutSec: 15.0
+            )
+            let meta = stateLock.withLock { mcpTasks[taskId] }
+            var taskDict = makeMCPTaskDict(task: updatedDetail.task, meta: meta)
+            attachServerInfoMetaIfNeeded(&taskDict, era: era)
+            return .object(taskDict)
+        }
+
         let text: String
         if obj["input"] != nil {
             text = try requireNonEmptyString(obj, key: "input")
@@ -1078,9 +1248,6 @@ public final class MCPServer: @unchecked Sendable {
             throw RPCError(-32602, "Invalid params: missing required string 'input' (or 'message'/'text')")
         }
 
-        if let policyErr = try await ensureTaskAccessibleInPolicy(taskId) {
-            throw RPCError(-32000, policyErr.message)
-        }
         let res: TaskSubmitResult = try await client.callTyped(
             method: "task.steer",
             params: TaskSteerParams(taskId: taskId, text: text),
@@ -1233,6 +1400,22 @@ public final class MCPServer: @unchecked Sendable {
                 textParts.append("Remediation: \(rem)")
             }
         }
+        if let pending = detail.pendingConfirmation, !task.phase.isTerminal {
+            textParts.append("Pending confirmation [\(pending.id)]: \(pending.title)")
+            if !pending.body.isEmpty {
+                textParts.append("Details: \(pending.body)")
+            }
+            if !pending.paths.isEmpty {
+                let resolvedSummary = pending.names.map { name in
+                    let p = pending.paths[name] ?? ""
+                    return "\(name) -> \(p.isEmpty ? "(resolves after allow)" : p)"
+                }.joined(separator: ", ")
+                textParts.append("Folders: \(resolvedSummary)")
+            }
+            textParts.append(
+                "Options: \(pending.options.joined(separator: ", ")) — answer via respond(task_id=\"\(task.taskId)\", choice=...) or Castor Console."
+            )
+        }
         if !task.phase.isTerminal && !detail.events.isEmpty {
             let latestId = detail.events.compactMap(\.id).max() ?? 0
             textParts.append("Latest event_id: \(latestId)")
@@ -1264,6 +1447,49 @@ public final class MCPServer: @unchecked Sendable {
         }
         attachServerInfoMetaIfNeeded(&result, era: era)
         return result
+    }
+
+    private static func inputRequestKey(taskId: String, pending: PendingConfirmation) -> String {
+        "\(taskId)-\(pending.id)"
+    }
+
+    private static func makeElicitationRequest(pending: PendingConfirmation) -> JSONValue {
+        let choiceLabels: [String: String] = [
+            "allow": "Allow once",
+            "always": "Always allow matching folder",
+            "deny": "Deny / Cancel",
+        ]
+        var lines = ["Gemini confirmation required: \(pending.title)"]
+        if !pending.body.isEmpty {
+            lines.append(pending.body)
+        }
+        for name in pending.names {
+            let resolved = pending.paths[name] ?? ""
+            lines.append("- \(name): \(resolved.isEmpty ? "full path resolves after allow" : resolved)")
+        }
+        let optionDesc = pending.options
+            .map { "\($0) = \(choiceLabels[$0] ?? $0)" }
+            .joined(separator: "; ")
+
+        return .object([
+            "method": .string("elicitation/create"),
+            "params": .object([
+                "mode": .string("form"),
+                "message": .string(lines.joined(separator: "\n")),
+                "requestedSchema": .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "choice": .object([
+                            "type": .string("string"),
+                            "title": .string("Decision"),
+                            "description": .string(optionDesc),
+                            "enum": .array(pending.options.map { .string($0) }),
+                        ]),
+                    ]),
+                    "required": .array([.string("choice")]),
+                ]),
+            ]),
+        ])
     }
 
     private func formatTaskDetailToolResult(_ detail: TaskDetailResult, era: String) -> JSONValue {

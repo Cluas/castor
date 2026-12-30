@@ -286,6 +286,17 @@ func runCLI(args: [String]) async -> Int32 {
             if let raw = env["CASTOR_AUTO_GC_INTERVAL_SEC"], let val = Double(raw), val > 0 {
                 supervisorConfig.autoGcIntervalSec = val
             }
+            if let raw = env["CASTOR_CONFIRM_WAIT_SEC"], let val = Double(raw), val > 0 {
+                supervisorConfig.confirmWaitSec = val
+            }
+            if let raw = env[FolderApprovalsStore.envApprovalsFileOverride]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                supervisorConfig.approvalsFileURL = URL(fileURLWithPath: CastorPaths.canonicalPath(raw), isDirectory: false)
+            }
+            if let raw = env[AccountsConfigStore.envAccountsFileOverride]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                supervisorConfig.accountsFileURL = URL(fileURLWithPath: CastorPaths.canonicalPath(raw), isDirectory: false)
+            }
             let service = DaemonService(
                 store: store,
                 ax: ax,
@@ -321,7 +332,7 @@ func runCLI(args: [String]) async -> Int32 {
             await server.run()
             return 0
 
-        case .run(let dir, let brief, let model, let convTitle, let timeoutSec, let background, let allowFolderMenu, let ephemeral, let json):
+        case .run(let dir, let brief, let model, let convTitle, let timeoutSec, let background, let allowFolderMenu, let ephemeral, let account, let json):
             let client = makeClient()
             let params = TaskSubmitParams(
                 dir: CastorPaths.canonicalPath(dir),
@@ -330,7 +341,8 @@ func runCLI(args: [String]) async -> Int32 {
                 timeoutSec: timeoutSec,
                 convTitle: convTitle,
                 allowFolderMenu: allowFolderMenu,
-                ephemeral: ephemeral ? true : nil
+                ephemeral: ephemeral ? true : nil,
+                account: account
             )
             let res: TaskSubmitResult = try await client.callTyped(method: "task.submit", params: params, timeoutSec: 60.0)
             if background {
@@ -371,6 +383,59 @@ func runCLI(args: [String]) async -> Int32 {
             if json { printJSON(res) }
             else { print("Steered task \(res.task.taskId) [\(res.task.phase.rawValue)]") }
             return 0
+
+        case .respond(let taskId, let choice, let confirmationId, let json):
+            let client = makeClient()
+            let res: TaskRespondResult = try await client.callTyped(
+                method: "task.respond",
+                params: TaskRespondParams(
+                    taskId: taskId,
+                    choice: choice,
+                    confirmationId: confirmationId,
+                    source: "cli"
+                ),
+                timeoutSec: 30.0
+            )
+            if json { printJSON(res) }
+            else { print(res.message) }
+            return res.answered ? 0 : 1
+
+        case .approvals(let action, let path, let json):
+            let client = makeClient()
+            switch action {
+            case .list:
+                let res: ApprovalsListResult = try await client.callTyped(method: "approvals.list", timeoutSec: 15.0)
+                if json { printJSON(res) }
+                else if res.folders.isEmpty {
+                    print("No trusted auto-approval folder rules (\(res.filePath)).")
+                } else {
+                    print("Trusted auto-approval folders (\(res.filePath)):")
+                    for r in res.folders {
+                        print("  - \(r.path)  [source: \(r.source.isEmpty ? "-" : r.source)]")
+                    }
+                }
+                return 0
+
+            case .add:
+                let res: ApprovalAddResult = try await client.callTyped(
+                    method: "approvals.add",
+                    params: ApprovalAddParams(path: CastorPaths.canonicalPath(path ?? ""), source: "cli"),
+                    timeoutSec: 15.0
+                )
+                if json { printJSON(res) }
+                else { print(res.message) }
+                return res.ok ? 0 : 1
+
+            case .revoke:
+                let res: ApprovalRevokeResult = try await client.callTyped(
+                    method: "approvals.revoke",
+                    params: ApprovalRevokeParams(path: CastorPaths.canonicalPath(path ?? "")),
+                    timeoutSec: 15.0
+                )
+                if json { printJSON(res) }
+                else { print(res.revoked ? "Revoked: \(res.path)" : "Not found in trusted folders: \(res.path)") }
+                return res.revoked ? 0 : 1
+            }
 
         case .cancel(let taskId, let json):
             let client = makeClient()
@@ -532,6 +597,90 @@ func runCLI(args: [String]) async -> Int32 {
                 print("Mount:  \(res.mountDir ?? "(none)")")
             }
             return 0
+
+        case .account(let sub):
+            let client = makeClient()
+            switch sub {
+            case .list(let sync, let json):
+                let res: AccountsListResult = try await client.callTyped(
+                    method: "account.list",
+                    params: sync ? AccountListParams(syncLabels: true) : nil,
+                    timeoutSec: 15.0
+                )
+                if json { printJSON(res) }
+                else {
+                    print("Accounts (active: \(res.activeAlias ?? "none")):")
+                    for a in res.accounts {
+                        let mark = a.isActive ? "*" : " "
+                        let cd = a.cooldownReason.map { " [cooldown: \($0)]" } ?? ""
+                        let emailSuffix = (a.email != nil && a.email != a.nickname) ? " <\(a.email!)>" : ""
+                        print("  \(mark) \(a.nickname)\(emailSuffix) (\(a.alias)) [\(a.status)] active=\(a.activeTaskCount) slots=\(a.idleSlotCount) folders=\(a.authorizedFolders.count)\(cd)")
+                    }
+                    if let p = res.pendingSwitch {
+                        print("Pending switch: \(p.fromAlias) -> \(p.targetAlias) (\(p.reason))")
+                    }
+                }
+                return 0
+
+            case .switch(let account, let waitForIdle, let json):
+                let res: AccountSwitchResult = try await client.callTyped(
+                    method: "account.switch",
+                    params: AccountSwitchParams(account: account, waitForIdle: waitForIdle, reason: "CLI account switch"),
+                    timeoutSec: 30.0
+                )
+                if json { printJSON(res) }
+                else { print(res.message) }
+                return (res.switched || res.queued) ? 0 : 1
+
+            case .cancelSwitch(let json):
+                let res: AccountsListResult = try await client.callTyped(method: "account.cancelSwitch", timeoutSec: 15.0)
+                if json { printJSON(res) }
+                else { print("Cancelled any pending account switch.") }
+                return 0
+
+            case .alias(let alias, let nickname, let json):
+                let res: AccountsListResult = try await client.callTyped(
+                    method: "account.setNickname",
+                    params: AccountNicknameParams(alias: alias, nickname: nickname),
+                    timeoutSec: 15.0
+                )
+                if json { printJSON(res) }
+                else { print("Updated nickname for \(alias) -> \(nickname)") }
+                return 0
+
+            case .routeList(let json):
+                let res: AccountsListResult = try await client.callTyped(method: "account.list", timeoutSec: 15.0)
+                if json { printJSON(res) }
+                else if res.routes.isEmpty {
+                    print("No account routing rules configured (autoSwitch=\(res.autoRouteSwitchEnabled), failover=\(res.adaptiveFailoverEnabled)).")
+                } else {
+                    print("Account routing rules (autoSwitch=\(res.autoRouteSwitchEnabled), failover=\(res.adaptiveFailoverEnabled)):")
+                    for r in res.routes {
+                        print("  [\(r.id)] \(r.pattern) -> \(r.accountAlias)")
+                    }
+                }
+                return 0
+
+            case .routeAdd(let pattern, let account, let json):
+                let res: AccountsListResult = try await client.callTyped(
+                    method: "account.addRoute",
+                    params: AccountRouteAddParams(pattern: pattern, accountAlias: account),
+                    timeoutSec: 15.0
+                )
+                if json { printJSON(res) }
+                else { print("Added route \(pattern) -> \(account)") }
+                return 0
+
+            case .routeRemove(let id, let json):
+                let res: AccountsListResult = try await client.callTyped(
+                    method: "account.removeRoute",
+                    params: AccountRouteRemoveParams(id: id),
+                    timeoutSec: 15.0
+                )
+                if json { printJSON(res) }
+                else { print("Removed route \(id)") }
+                return 0
+            }
 
         case .installDaemon(let binaryPath, let dryRun):
             let resolved = binaryPath ?? resolveCurrentBinaryPath()

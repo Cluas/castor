@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CastorAX
 import SwiftUI
 
 @MainActor
@@ -19,7 +20,6 @@ public enum CastorOnboardingApp {
         viewModel.startPollingTCC()
 
         let rootView = OnboardingView(viewModel: viewModel)
-            .preferredColorScheme(.dark)
         let hostingController = NSHostingController(rootView: rootView)
 
         let window = NSWindow(contentViewController: hostingController)
@@ -27,29 +27,36 @@ public enum CastorOnboardingApp {
         window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = false
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(red: 0.035, green: 0.05, blue: 0.11, alpha: 1.0)
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
-        window.setContentSize(NSSize(width: 760, height: 560))
+        window.setContentSize(NSSize(width: 740, height: 540))
 
-        // Position slightly left of screen center so System Settings sits comfortably beside it.
         if let screenFrame = NSScreen.main?.visibleFrame {
-            let x = screenFrame.minX + max(40, (screenFrame.width - 760) * 0.28)
-            let y = screenFrame.minY + (screenFrame.height - 560) * 0.56
+            let x = screenFrame.minX + max(40, (screenFrame.width - 740) * 0.34)
+            let y = screenFrame.minY + (screenFrame.height - 540) * 0.56
             window.setFrameOrigin(NSPoint(x: x, y: y))
         } else {
             window.center()
         }
 
-        let controller = FloatingAccessibilityDragController(viewModel: viewModel, mainWindow: window)
-        floatingDragController = controller
+        let controller: FloatingAccessibilityDragController?
+        if viewModel.permissionTier == .legacyMacOS26OrEarlier {
+            let legacyController = FloatingAccessibilityDragController(viewModel: viewModel, mainWindow: window)
+            floatingDragController = legacyController
+            controller = legacyController
 
-        viewModel.onOpenSettingsRequested = { [weak controller] in
-            controller?.resetDismissalAndShow()
-        }
-        viewModel.onAccessibilityGranted = { [weak controller] in
-            controller?.handleAccessibilityGranted()
+            viewModel.onOpenSettingsRequested = { [weak legacyController] in
+                legacyController?.resetDismissalAndShow()
+            }
+            viewModel.onAccessibilityGranted = { [weak legacyController] in
+                legacyController?.handleAccessibilityGranted()
+            }
+        } else {
+            floatingDragController = nil
+            controller = nil
+            viewModel.onOpenSettingsRequested = nil
+            viewModel.onAccessibilityGranted = nil
         }
 
         let delegate = OnboardingWindowDelegate(viewModel: viewModel, floatingDragController: controller)
@@ -60,10 +67,10 @@ public enum CastorOnboardingApp {
         app.activate(ignoringOtherApps: true)
 
         if initialStep == 0 && !viewModel.tccTrusted {
-            controller.start()
+            controller?.start()
         }
 
-        if autoOpenSettings && initialStep == 0 && !AXIsProcessTrusted() {
+        if autoOpenSettings && initialStep == 0 && !AXPrimitives.checkAccessibilityTrustedForGemini() {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 viewModel.openAccessibilitySettings()
             }
@@ -72,16 +79,24 @@ public enum CastorOnboardingApp {
         app.run()
     }
 
+    private static var snapshotSchemeIsDark: Bool {
+        ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_APPEARANCE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "dark"
+    }
+
     public static func renderSnapshot(to outputURL: URL, step: Int = 0, language: AppLanguage? = nil) throws {
         CastorLocalization.setTransientLanguage(language)
         defer { CastorLocalization.setTransientLanguage(nil) }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
+        let dark = snapshotSchemeIsDark
         let viewModel = OnboardingViewModel(initialStep: step, isSnapshot: true)
         let view = OnboardingView(viewModel: viewModel)
-            .preferredColorScheme(.dark)
-        try writePNG(of: view, to: outputURL)
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .preferredColorScheme(dark ? .dark : .light)
+        try writePNG(of: view, to: outputURL, dark: dark)
     }
 
     public static func renderFloatingHUDSnapshot(to outputURL: URL, language: AppLanguage? = nil) throws {
@@ -90,28 +105,47 @@ public enum CastorOnboardingApp {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
+        let dark = snapshotSchemeIsDark
         let viewModel = OnboardingViewModel(initialStep: 0, isSnapshot: true)
         let hud = FloatingAccessibilityDragHUDView(
             appURL: viewModel.appBundleURL,
             state: FloatingHUDState(),
             isSnapshot: true
         )
-        try writePNG(of: hud, to: outputURL)
+        .environment(\.colorScheme, dark ? .dark : .light)
+        .preferredColorScheme(dark ? .dark : .light)
+        try writePNG(of: hud, to: outputURL, dark: dark)
     }
 
-    private static func writePNG<V: View>(of view: V, to outputURL: URL) throws {
-        let renderer = ImageRenderer(content: view)
-        renderer.scale = 2.0
+    private static func writePNG<V: View>(of view: V, to outputURL: URL, dark: Bool) throws {
+        let hosting = NSHostingView(rootView: view)
+        let nsAppearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        hosting.appearance = nsAppearance
+        let fitting = hosting.fittingSize
+        let size = NSSize(width: max(1, fitting.width), height: max(1, fitting.height))
+        hosting.frame = NSRect(origin: .zero, size: size)
 
-        guard let cgImage = renderer.cgImage else {
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = nsAppearance
+        window.backgroundColor = .windowBackgroundColor
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        hosting.displayIfNeeded()
+
+        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
             throw NSError(
                 domain: "CastorUI",
                 code: 1,
                 userInfo: [NSLocalizedDescriptionKey: "Failed to render snapshot"]
             )
         }
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
 
-        let rep = NSBitmapImageRep(cgImage: cgImage)
         guard let pngData = rep.representation(using: .png, properties: [:]) else {
             throw NSError(
                 domain: "CastorUI",

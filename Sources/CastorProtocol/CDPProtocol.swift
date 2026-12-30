@@ -205,7 +205,14 @@ public struct DaemonHealthResult: Codable, Sendable, Equatable {
     public var geminiRunning: Bool
     public var screenLocked: Bool
     public var displayAsleep: Bool
+    public var passwordRequired: Bool?
+    public var keybagLockState: Int?
+    public var graceRemainingSec: Int?
+    public var screenSaverRunning: Bool?
     public var activeUserAlias: String?
+    public var activeUserNickname: String?
+    public var accountCount: Int?
+    public var pendingAccountSwitch: PendingAccountSwitch?
     public var connectedFolders: [String]
     public var activeTaskCount: Int
     public var idleSlotCount: Int
@@ -221,7 +228,14 @@ public struct DaemonHealthResult: Codable, Sendable, Equatable {
         geminiRunning: Bool,
         screenLocked: Bool,
         displayAsleep: Bool,
+        passwordRequired: Bool? = nil,
+        keybagLockState: Int? = nil,
+        graceRemainingSec: Int? = nil,
+        screenSaverRunning: Bool? = nil,
         activeUserAlias: String?,
+        activeUserNickname: String? = nil,
+        accountCount: Int? = nil,
+        pendingAccountSwitch: PendingAccountSwitch? = nil,
         connectedFolders: [String],
         activeTaskCount: Int,
         idleSlotCount: Int,
@@ -236,7 +250,14 @@ public struct DaemonHealthResult: Codable, Sendable, Equatable {
         self.geminiRunning = geminiRunning
         self.screenLocked = screenLocked
         self.displayAsleep = displayAsleep
+        self.passwordRequired = passwordRequired
+        self.keybagLockState = keybagLockState
+        self.graceRemainingSec = graceRemainingSec
+        self.screenSaverRunning = screenSaverRunning
         self.activeUserAlias = activeUserAlias
+        self.activeUserNickname = activeUserNickname
+        self.accountCount = accountCount
+        self.pendingAccountSwitch = pendingAccountSwitch
         self.connectedFolders = connectedFolders
         self.activeTaskCount = activeTaskCount
         self.idleSlotCount = idleSlotCount
@@ -275,9 +296,19 @@ public struct MountResolveResult: Codable, Sendable, Equatable {
 public struct PoolStatusResult: Codable, Sendable, Equatable {
     public var accountAlias: String
     public var slots: [SlotRecord]
-    public init(accountAlias: String, slots: [SlotRecord]) {
+    public var accounts: [AccountInfo]?
+    public var pendingAccountSwitch: PendingAccountSwitch?
+
+    public init(
+        accountAlias: String,
+        slots: [SlotRecord],
+        accounts: [AccountInfo]? = nil,
+        pendingAccountSwitch: PendingAccountSwitch? = nil
+    ) {
         self.accountAlias = accountAlias
         self.slots = slots
+        self.accounts = accounts
+        self.pendingAccountSwitch = pendingAccountSwitch
     }
 }
 
@@ -329,6 +360,7 @@ public struct TaskSubmitParams: Codable, Sendable, Equatable {
     public var convTitle: String?
     public var allowFolderMenu: Bool?
     public var ephemeral: Bool?
+    public var account: String?
 
     public init(
         dir: String,
@@ -337,7 +369,8 @@ public struct TaskSubmitParams: Codable, Sendable, Equatable {
         timeoutSec: Double? = nil,
         convTitle: String? = nil,
         allowFolderMenu: Bool? = nil,
-        ephemeral: Bool? = nil
+        ephemeral: Bool? = nil,
+        account: String? = nil
     ) {
         self.dir = dir
         self.briefText = briefText
@@ -346,6 +379,7 @@ public struct TaskSubmitParams: Codable, Sendable, Equatable {
         self.convTitle = convTitle
         self.allowFolderMenu = allowFolderMenu
         self.ephemeral = ephemeral
+        self.account = account
     }
 }
 
@@ -394,12 +428,141 @@ public struct TaskDetailResult: Codable, Sendable, Equatable {
     public var resultText: String?
     public var receipt: CTPDoneReceipt?
     public var events: [TaskEventRecord]
+    public var pendingConfirmation: PendingConfirmation?
+    public var confirmations: [ConfirmationAuditEntry]
 
-    public init(task: TaskRecord, resultText: String? = nil, receipt: CTPDoneReceipt? = nil, events: [TaskEventRecord] = []) {
+    enum CodingKeys: String, CodingKey {
+        case task
+        case resultText
+        case receipt
+        case events
+        case pendingConfirmation
+        case confirmations
+    }
+
+    public init(
+        task: TaskRecord,
+        resultText: String? = nil,
+        receipt: CTPDoneReceipt? = nil,
+        events: [TaskEventRecord] = [],
+        pendingConfirmation: PendingConfirmation? = nil,
+        confirmations: [ConfirmationAuditEntry] = []
+    ) {
         self.task = task
         self.resultText = resultText
         self.receipt = receipt
         self.events = events
+        self.pendingConfirmation = pendingConfirmation
+        self.confirmations = confirmations
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        task = try c.decode(TaskRecord.self, forKey: .task)
+        resultText = try c.decodeIfPresent(String.self, forKey: .resultText)
+        receipt = try c.decodeIfPresent(CTPDoneReceipt.self, forKey: .receipt)
+        events = try c.decodeIfPresent([TaskEventRecord].self, forKey: .events) ?? []
+        pendingConfirmation = try c.decodeIfPresent(PendingConfirmation.self, forKey: .pendingConfirmation)
+        confirmations = try c.decodeIfPresent([ConfirmationAuditEntry].self, forKey: .confirmations) ?? []
+    }
+}
+
+public struct TaskRespondParams: Codable, Sendable, Equatable {
+    public var taskId: String
+    public var choice: String
+    public var confirmationId: String?
+    public var source: String?
+
+    public init(taskId: String, choice: String, confirmationId: String? = nil, source: String? = nil) {
+        self.taskId = taskId
+        self.choice = choice
+        self.confirmationId = confirmationId
+        self.source = source
+    }
+}
+
+public struct TaskRespondResult: Codable, Sendable, Equatable {
+    public var taskId: String
+    public var choice: String
+    public var button: String?
+    public var title: String?
+    public var answered: Bool
+    public var remembered: [String]
+    public var notRemembered: [String]
+    public var message: String
+
+    public init(
+        taskId: String,
+        choice: String,
+        button: String? = nil,
+        title: String? = nil,
+        answered: Bool,
+        remembered: [String] = [],
+        notRemembered: [String] = [],
+        message: String
+    ) {
+        self.taskId = taskId
+        self.choice = choice
+        self.button = button
+        self.title = title
+        self.answered = answered
+        self.remembered = remembered
+        self.notRemembered = notRemembered
+        self.message = message
+    }
+}
+
+public struct ApprovalsListResult: Codable, Sendable, Equatable {
+    public var filePath: String
+    public var folders: [FolderApprovalRule]
+
+    public init(filePath: String, folders: [FolderApprovalRule]) {
+        self.filePath = filePath
+        self.folders = folders
+    }
+}
+
+public struct ApprovalAddParams: Codable, Sendable, Equatable {
+    public var path: String
+    public var source: String?
+
+    public init(path: String, source: String? = nil) {
+        self.path = path
+        self.source = source
+    }
+}
+
+public struct ApprovalAddResult: Codable, Sendable, Equatable {
+    public var ok: Bool
+    public var path: String?
+    public var message: String
+    public var folders: [FolderApprovalRule]
+
+    public init(ok: Bool, path: String? = nil, message: String, folders: [FolderApprovalRule]) {
+        self.ok = ok
+        self.path = path
+        self.message = message
+        self.folders = folders
+    }
+}
+
+public struct ApprovalRevokeParams: Codable, Sendable, Equatable {
+    public var path: String
+
+    public init(path: String) {
+        self.path = path
+    }
+}
+
+public struct ApprovalRevokeResult: Codable, Sendable, Equatable {
+    public var revoked: Bool
+    public var path: String
+    public var folders: [FolderApprovalRule]
+
+    public init(revoked: Bool, path: String, folders: [FolderApprovalRule]) {
+        self.revoked = revoked
+        self.path = path
+        self.folders = folders
     }
 }
 
@@ -445,5 +608,202 @@ public struct ModelListResult: Codable, Sendable, Equatable {
         self.models = models
         self.currentModel = currentModel
         self.source = source
+    }
+}
+
+// MARK: - Multi-Account & Routing Payloads
+
+public struct AccountInfo: Codable, Sendable, Equatable, Identifiable {
+    public var alias: String
+    public var nickname: String
+    public var email: String?
+    public var customNickname: String?
+    public var isActive: Bool
+    public var status: String // "active" | "ready" | "busy" | "cooldown"
+    public var cooldownUntil: Date?
+    public var cooldownReason: String?
+    public var authorizedFolders: [String]
+    public var activeTaskCount: Int
+    public var idleSlotCount: Int
+    public var menuMapped: Bool
+    public var avatarPath: String?
+
+    public var id: String { alias }
+
+    public init(
+        alias: String,
+        nickname: String,
+        email: String? = nil,
+        customNickname: String? = nil,
+        isActive: Bool,
+        status: String,
+        cooldownUntil: Date? = nil,
+        cooldownReason: String? = nil,
+        authorizedFolders: [String] = [],
+        activeTaskCount: Int = 0,
+        idleSlotCount: Int = 0,
+        menuMapped: Bool = false,
+        avatarPath: String? = nil
+    ) {
+        self.alias = alias
+        self.nickname = nickname
+        self.email = email
+        self.customNickname = customNickname
+        self.isActive = isActive
+        self.status = status
+        self.cooldownUntil = cooldownUntil
+        self.cooldownReason = cooldownReason
+        self.authorizedFolders = authorizedFolders
+        self.activeTaskCount = activeTaskCount
+        self.idleSlotCount = idleSlotCount
+        self.menuMapped = menuMapped
+        self.avatarPath = avatarPath
+    }
+}
+
+public struct AccountListParams: Codable, Sendable, Equatable {
+    public var syncLabels: Bool?
+
+    public init(syncLabels: Bool? = nil) {
+        self.syncLabels = syncLabels
+    }
+}
+
+public struct PendingAccountSwitch: Codable, Sendable, Equatable {
+    public var fromAlias: String
+    public var targetAlias: String
+    public var queuedAt: Date
+    public var reason: String
+
+    public init(fromAlias: String, targetAlias: String, queuedAt: Date = Date(), reason: String = "") {
+        self.fromAlias = fromAlias
+        self.targetAlias = targetAlias
+        self.queuedAt = queuedAt
+        self.reason = reason
+    }
+}
+
+public struct AccountsListResult: Codable, Sendable, Equatable {
+    public var activeAlias: String?
+    public var accounts: [AccountInfo]
+    public var routes: [AccountRouteRule]
+    public var autoRouteSwitchEnabled: Bool
+    public var adaptiveFailoverEnabled: Bool
+    public var minSwitchCooldownSec: Double
+    public var pendingSwitch: PendingAccountSwitch?
+    public var configFilePath: String
+
+    public init(
+        activeAlias: String?,
+        accounts: [AccountInfo],
+        routes: [AccountRouteRule],
+        autoRouteSwitchEnabled: Bool,
+        adaptiveFailoverEnabled: Bool,
+        minSwitchCooldownSec: Double,
+        pendingSwitch: PendingAccountSwitch? = nil,
+        configFilePath: String
+    ) {
+        self.activeAlias = activeAlias
+        self.accounts = accounts
+        self.routes = routes
+        self.autoRouteSwitchEnabled = autoRouteSwitchEnabled
+        self.adaptiveFailoverEnabled = adaptiveFailoverEnabled
+        self.minSwitchCooldownSec = minSwitchCooldownSec
+        self.pendingSwitch = pendingSwitch
+        self.configFilePath = configFilePath
+    }
+}
+
+public struct AccountSwitchParams: Codable, Sendable, Equatable {
+    public var account: String
+    public var waitForIdle: Bool?
+    public var reason: String?
+
+    public init(account: String, waitForIdle: Bool? = true, reason: String? = nil) {
+        self.account = account
+        self.waitForIdle = waitForIdle
+        self.reason = reason
+    }
+}
+
+public struct AccountSwitchResult: Codable, Sendable, Equatable {
+    public var switched: Bool
+    public var queued: Bool
+    public var fromAlias: String?
+    public var targetAlias: String
+    public var targetNickname: String
+    public var message: String
+    public var pendingSwitch: PendingAccountSwitch?
+
+    public init(
+        switched: Bool,
+        queued: Bool,
+        fromAlias: String?,
+        targetAlias: String,
+        targetNickname: String,
+        message: String,
+        pendingSwitch: PendingAccountSwitch? = nil
+    ) {
+        self.switched = switched
+        self.queued = queued
+        self.fromAlias = fromAlias
+        self.targetAlias = targetAlias
+        self.targetNickname = targetNickname
+        self.message = message
+        self.pendingSwitch = pendingSwitch
+    }
+}
+
+public struct AccountNicknameParams: Codable, Sendable, Equatable {
+    public var alias: String
+    public var nickname: String
+
+    public init(alias: String, nickname: String) {
+        self.alias = alias
+        self.nickname = nickname
+    }
+}
+
+public struct AccountPolicyParams: Codable, Sendable, Equatable {
+    public var autoRouteSwitchEnabled: Bool?
+    public var adaptiveFailoverEnabled: Bool?
+    public var minSwitchCooldownSec: Double?
+
+    public init(
+        autoRouteSwitchEnabled: Bool? = nil,
+        adaptiveFailoverEnabled: Bool? = nil,
+        minSwitchCooldownSec: Double? = nil
+    ) {
+        self.autoRouteSwitchEnabled = autoRouteSwitchEnabled
+        self.adaptiveFailoverEnabled = adaptiveFailoverEnabled
+        self.minSwitchCooldownSec = minSwitchCooldownSec
+    }
+}
+
+public struct AccountRouteAddParams: Codable, Sendable, Equatable {
+    public var pattern: String
+    public var accountAlias: String
+
+    public init(pattern: String, accountAlias: String) {
+        self.pattern = pattern
+        self.accountAlias = accountAlias
+    }
+}
+
+public struct AccountRouteUpdateParams: Codable, Sendable, Equatable {
+    public var id: String
+    public var accountAlias: String
+
+    public init(id: String, accountAlias: String) {
+        self.id = id
+        self.accountAlias = accountAlias
+    }
+}
+
+public struct AccountRouteRemoveParams: Codable, Sendable, Equatable {
+    public var id: String
+
+    public init(id: String) {
+        self.id = id
     }
 }

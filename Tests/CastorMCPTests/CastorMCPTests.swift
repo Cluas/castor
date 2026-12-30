@@ -12,6 +12,8 @@ private actor MockCDPClient: CDPClientProtocol {
     var tasks: [String: TaskRecord] = [:]
     var resultTexts: [String: String] = [:]
     var slots: [SlotRecord] = []
+    var pendingConfirmations: [String: PendingConfirmation] = [:]
+    var respondCalls: [(taskId: String, choice: String, confirmationId: String?, source: String?)] = []
     var steeredInputs: [(taskId: String, text: String)] = []
     var cancelledTaskIds: [String] = []
     var scriptedEvents: [String: [CDPEvent]] = [:]
@@ -33,6 +35,10 @@ private actor MockCDPClient: CDPClientProtocol {
 
     func seedSlots(_ newSlots: [SlotRecord]) {
         slots = newSlots
+    }
+
+    func seedPendingConfirmation(taskId: String, confirmation: PendingConfirmation) {
+        pendingConfirmations[taskId] = confirmation
     }
 
     func call(method: String, params: JSONValue?, timeoutSec: Double) async throws -> CDPResponse {
@@ -122,15 +128,68 @@ private actor MockCDPClient: CDPClientProtocol {
             guard let record = tasks[p.taskId] else {
                 return CDPResponse(id: "1", error: CastorError(code: .notFound, message: "Task not found"))
             }
-            let detail = TaskDetailResult(task: record, resultText: resultTexts[p.taskId])
+            let detail = TaskDetailResult(
+                task: record,
+                resultText: resultTexts[p.taskId],
+                pendingConfirmation: pendingConfirmations[p.taskId]
+            )
             return CDPResponse(id: "1", result: try JSONValue.encodeToValue(detail))
+
+        case "task.respond":
+            guard let p = try params?.decode(TaskRespondParams.self) else {
+                return CDPResponse(id: "1", error: CastorError(code: .invalidArgs, message: "bad params"))
+            }
+            guard let pending = pendingConfirmations[p.taskId] else {
+                return CDPResponse(id: "1", error: CastorError(code: .invalidArgs, message: "No pending confirmation"))
+            }
+            respondCalls.append((taskId: p.taskId, choice: p.choice, confirmationId: p.confirmationId, source: p.source))
+            pendingConfirmations[p.taskId] = nil
+            if var rec = tasks[p.taskId] {
+                rec.phase = .running
+                tasks[p.taskId] = rec
+            }
+            let res = TaskRespondResult(
+                taskId: p.taskId,
+                choice: p.choice,
+                button: p.choice == "deny" ? "Cancel" : "Allow",
+                title: pending.title,
+                answered: true,
+                message: "Answered \(pending.title) with \(p.choice)"
+            )
+            return CDPResponse(id: "1", result: try JSONValue.encodeToValue(res))
 
         case "task.list":
             let all = Array(tasks.values).sorted { $0.taskId < $1.taskId }
             return CDPResponse(id: "1", result: try JSONValue.encodeToValue(TaskListResult(tasks: all)))
 
         case "pool.status":
-            let res = PoolStatusResult(accountAlias: "test@example.com", slots: slots)
+            let accts = [
+                AccountInfo(
+                    alias: "user1",
+                    nickname: "Personal",
+                    isActive: true,
+                    status: "active",
+                    authorizedFolders: ["/tmp/repo"],
+                    activeTaskCount: 0,
+                    idleSlotCount: slots.count,
+                    menuMapped: true
+                ),
+            ]
+            let res = PoolStatusResult(accountAlias: "user1", slots: slots, accounts: accts)
+            return CDPResponse(id: "1", result: try JSONValue.encodeToValue(res))
+
+        case "account.switch":
+            guard let p = try params?.decode(AccountSwitchParams.self) else {
+                return CDPResponse(id: "1", error: CastorError(code: .invalidArgs, message: "bad params"))
+            }
+            let res = AccountSwitchResult(
+                switched: true,
+                queued: false,
+                fromAlias: "user1",
+                targetAlias: p.account,
+                targetNickname: p.account,
+                message: "Switched to \(p.account)"
+            )
             return CDPResponse(id: "1", result: try JSONValue.encodeToValue(res))
 
         default:
@@ -320,9 +379,10 @@ struct CastorMCPServerTests {
         ]))
         let tools = try #require(listResps.first?["result"]?["tools"]?.arrayValue)
         let toolNames = Set(tools.compactMap { $0["name"]?.stringValue })
-        #expect(toolNames == Set(["dispatch", "followup", "steer", "cancel", "status", "pool_status"]))
+        #expect(toolNames == Set(["dispatch", "followup", "steer", "cancel", "status", "pool_status", "switch_account", "respond"]))
         let dispatchTool = try #require(tools.first { $0["name"]?.stringValue == "dispatch" })
         #expect(dispatchTool["inputSchema"]?["properties"]?["ephemeral"]?["type"]?.stringValue == "boolean")
+        #expect(dispatchTool["inputSchema"]?["properties"]?["account"]?["type"]?.stringValue == "string")
 
         // background dispatch
         let bgResps = try await harness.sendAndHandle(.object([
@@ -597,6 +657,182 @@ struct CastorMCPServerTests {
         ]))
         let slots = poolResps.first?["result"]?["structuredContent"]?["slots"]?.arrayValue
         #expect(slots?.count == 2)
+        let poolAccts = poolResps.first?["result"]?["structuredContent"]?["accounts"]?.arrayValue
+        #expect(poolAccts?.count == 1)
+
+        let switchResps = try await harness.sendAndHandle(.object([
+            "jsonrpc": .string("2.0"), "id": .int(4), "method": .string("tools/call"),
+            "params": .object(["name": .string("switch_account"), "arguments": .object(["account": .string("Work")])]),
+        ]))
+        #expect(switchResps.first?["result"]?["isError"]?.boolValue == false)
+        #expect(switchResps.first?["result"]?["structuredContent"]?["targetAlias"]?.stringValue == "Work")
+    }
+
+    @Test("MCP respond tool handles allow/deny and rejects always from MCP")
+    func respondToolBehavior() async throws {
+        let client = MockCDPClient()
+        let task = TaskRecord(
+            taskId: "t-conf",
+            nonce: "n-conf",
+            accountAlias: "test@example.com",
+            projectDir: "/tmp/proj",
+            mountDir: "/tmp/proj",
+            convId: "conv-conf",
+            phase: .needsAttention,
+            briefText: "work",
+            resultPath: "/tmp/proj/result.md",
+            mailboxDir: "/tmp/proj"
+        )
+        let pending = PendingConfirmation(
+            id: "q1",
+            kind: "folder_access",
+            title: "Allow access to proj?",
+            body: "Needs access",
+            names: ["proj"],
+            paths: ["proj": "/tmp/proj"],
+            buttons: ["Cancel", "Allow"],
+            options: ["allow", "always", "deny"],
+            askedAt: Date()
+        )
+        await client.seedTask(task)
+        await client.seedPendingConfirmation(taskId: "t-conf", confirmation: pending)
+
+        let harness = MCPTestHarness(client: client)
+
+        // Rejects always directly via MCP respond tool
+        let alwaysResps = try await harness.sendAndHandle(.object([
+            "jsonrpc": .string("2.0"),
+            "id": .int(1),
+            "method": .string("tools/call"),
+            "params": .object([
+                "name": .string("respond"),
+                "arguments": .object(["task_id": .string("t-conf"), "choice": .string("always")]),
+            ]),
+        ]))
+        #expect(alwaysResps.first?["result"]?["isError"]?.boolValue == true)
+        #expect(await client.respondCalls.isEmpty)
+
+        // Allows once via MCP respond tool
+        let allowResps = try await harness.sendAndHandle(.object([
+            "jsonrpc": .string("2.0"),
+            "id": .int(2),
+            "method": .string("tools/call"),
+            "params": .object([
+                "name": .string("respond"),
+                "arguments": .object(["task_id": .string("t-conf"), "choice": .string("allow"), "confirmation_id": .string("q1")]),
+            ]),
+        ]))
+        #expect(allowResps.first?["result"]?["isError"]?.boolValue == false)
+        let calls = await client.respondCalls
+        #expect(calls.count == 1)
+        #expect(calls.first?.choice == "allow")
+        #expect(calls.first?.source == "mcp")
+        #expect(calls.first?.confirmationId == "q1")
+    }
+
+    @Test("2026-07-28 tasks/get emits elicitation/create inputRequests and tasks/update handles inputResponses")
+    func era2026ElicitationRelay() async throws {
+        let client = MockCDPClient()
+        let task = TaskRecord(
+            taskId: "t-elicit",
+            nonce: "n-elicit",
+            accountAlias: "test@example.com",
+            projectDir: "/tmp/proj",
+            mountDir: "/tmp/proj",
+            convId: "conv-e",
+            phase: .needsAttention,
+            briefText: "work",
+            resultPath: "/tmp/proj/result.md",
+            mailboxDir: "/tmp/proj"
+        )
+        let pending = PendingConfirmation(
+            id: "q1",
+            kind: "folder_access",
+            title: "Allow access to proj?",
+            body: "Needs access",
+            names: ["proj"],
+            paths: ["proj": "/tmp/proj"],
+            buttons: ["Cancel", "Allow"],
+            options: ["allow", "always", "deny"],
+            askedAt: Date()
+        )
+        await client.seedTask(task)
+        await client.seedPendingConfirmation(taskId: "t-elicit", confirmation: pending)
+
+        let harness = MCPTestHarness(client: client)
+
+        // tasks/get with elicitation capability emits inputRequests
+        let getResps = try await harness.sendAndHandle(.object([
+            "jsonrpc": .string("2.0"),
+            "id": .int(1),
+            "method": .string("tasks/get"),
+            "params": .object([
+                "taskId": .string("t-elicit"),
+                "_meta": .object([
+                    "io.modelcontextprotocol/protocolVersion": .string("2026-07-28"),
+                    "clientCapabilities": .object(["elicitation": .object([:])]),
+                ]),
+            ]),
+        ]))
+        let getResult = try #require(getResps.first?["result"])
+        #expect(getResult["status"]?.stringValue == "input_required")
+        let reqObj = try #require(getResult["inputRequests"]?["t-elicit-q1"])
+        #expect(reqObj["method"]?.stringValue == "elicitation/create")
+
+        // tasks/update with action=cancel leaves confirmation unanswered
+        _ = try await harness.sendAndHandle(.object([
+            "jsonrpc": .string("2.0"),
+            "id": .int(2),
+            "method": .string("tasks/update"),
+            "params": .object([
+                "taskId": .string("t-elicit"),
+                "inputResponses": .object([
+                    "t-elicit-q1": .object(["action": .string("cancel")]),
+                ]),
+                "_meta": .object(["io.modelcontextprotocol/protocolVersion": .string("2026-07-28")]),
+            ]),
+        ]))
+        #expect(await client.respondCalls.isEmpty)
+
+        // tasks/update with action=accept submits choice=always as mcp-elicitation
+        let acceptResps = try await harness.sendAndHandle(.object([
+            "jsonrpc": .string("2.0"),
+            "id": .int(3),
+            "method": .string("tasks/update"),
+            "params": .object([
+                "taskId": .string("t-elicit"),
+                "inputResponses": .object([
+                    "t-elicit-q1": .object([
+                        "action": .string("accept"),
+                        "content": .object(["choice": .string("always")]),
+                    ]),
+                ]),
+                "_meta": .object(["io.modelcontextprotocol/protocolVersion": .string("2026-07-28")]),
+            ]),
+        ]))
+        #expect(acceptResps.first?["result"]?["status"]?.stringValue == "working")
+        let calls1 = await client.respondCalls
+        #expect(calls1.count == 1)
+        #expect(calls1.first?.choice == "always")
+        #expect(calls1.first?.source == "mcp-elicitation")
+
+        // Re-seed pending card and verify action=decline maps to choice=deny
+        await client.seedPendingConfirmation(taskId: "t-elicit", confirmation: pending)
+        _ = try await harness.sendAndHandle(.object([
+            "jsonrpc": .string("2.0"),
+            "id": .int(4),
+            "method": .string("tasks/update"),
+            "params": .object([
+                "taskId": .string("t-elicit"),
+                "inputResponses": .object([
+                    "t-elicit-q1": .object(["action": .string("decline")]),
+                ]),
+                "_meta": .object(["io.modelcontextprotocol/protocolVersion": .string("2026-07-28")]),
+            ]),
+        ]))
+        let calls2 = await client.respondCalls
+        #expect(calls2.count == 2)
+        #expect(calls2.last?.choice == "deny")
     }
 }
 
@@ -712,11 +948,19 @@ struct CLISetupTests {
         #expect(try CLIParser.parse(["daemon", "--socket", "/tmp/s.sock"]) == .daemon(socketPath: "/tmp/s.sock", dbPath: nil))
         #expect(try CLIParser.parse(["mcp"]) == .mcp(socketPath: nil))
         #expect(try CLIParser.parse(["run", "--dir", "/tmp", "--brief", "hello", "--timeout-min", "2", "--background"]) ==
-            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: 120.0, background: true, allowFolderMenu: nil, ephemeral: false, json: false))
+            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: 120.0, background: true, allowFolderMenu: nil, ephemeral: false, account: nil, json: false))
         #expect(try CLIParser.parse(["run", "--dir", "/tmp", "--brief", "hello", "--ephemeral"]) ==
-            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: nil, background: false, allowFolderMenu: nil, ephemeral: true, json: false))
+            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: nil, background: false, allowFolderMenu: nil, ephemeral: true, account: nil, json: false))
         #expect(try CLIParser.parse(["run", "--dir", "/tmp", "--brief", "hello", "--auto-delete"]) ==
-            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: nil, background: false, allowFolderMenu: nil, ephemeral: true, json: false))
+            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: nil, background: false, allowFolderMenu: nil, ephemeral: true, account: nil, json: false))
+        #expect(try CLIParser.parse(["run", "--dir", "/tmp", "--brief", "hello", "--account", "Work"]) ==
+            .run(dir: "/tmp", brief: "hello", model: nil, convTitle: nil, timeoutSec: nil, background: false, allowFolderMenu: nil, ephemeral: false, account: "Work", json: false))
+        #expect(try CLIParser.parse(["account", "list", "--json"]) == .account(.list(sync: false, json: true)))
+        #expect(try CLIParser.parse(["account", "list", "--sync"]) == .account(.list(sync: true, json: false)))
+        #expect(try CLIParser.parse(["account", "switch", "Work", "--no-wait"]) == .account(.switch(account: "Work", waitForIdle: false, json: false)))
+        #expect(try CLIParser.parse(["account", "alias", "user2", "Work"]) == .account(.alias(alias: "user2", nickname: "Work", json: false)))
+        #expect(try CLIParser.parse(["account", "route", "add", "~/work/*", "user2"]) == .account(.routeAdd(pattern: "~/work/*", account: "user2", json: false)))
+        #expect(try CLIParser.parse(["account", "route", "remove", "rt_123"]) == .account(.routeRemove(id: "rt_123", json: false)))
         #expect(try CLIParser.parse(["followup", "--conv-id", "c1", "--dir", "/tmp", "--text", "next"]) ==
             .followup(convId: "c1", dir: "/tmp", text: "next", model: nil, timeoutSec: nil, background: false, json: false))
         #expect(try CLIParser.parse(["steer", "t1", "change", "plan"]) == .steer(taskId: "t1", text: "change plan", json: false))
@@ -756,6 +1000,22 @@ struct CLISetupTests {
             .onboard(step: nil, noOpenSettings: false, snapshotPath: "/tmp/hud.png", hud: true))
         #expect(try CLIParser.parse(["onboard", "--lang", "en"]) ==
             .onboard(step: nil, noOpenSettings: false, snapshotPath: nil, hud: false, lang: "en"))
+        #expect(try CLIParser.parse(["respond", "t1", "allow"]) ==
+            .respond(taskId: "t1", choice: "allow", confirmationId: nil, json: false))
+        #expect(try CLIParser.parse(["respond", "--task-id", "t2", "--choice", "always", "--confirmation-id", "q1", "--json"]) ==
+            .respond(taskId: "t2", choice: "always", confirmationId: "q1", json: true))
+        #expect(try CLIParser.parse(["approvals", "list", "--json"]) ==
+            .approvals(action: .list, path: nil, json: true))
+        #expect(try CLIParser.parse(["approvals", "add", "/tmp/proj"]) ==
+            .approvals(action: .add, path: "/tmp/proj", json: false))
+        #expect(try CLIParser.parse(["approvals", "revoke", "/tmp/proj", "--json"]) ==
+            .approvals(action: .revoke, path: "/tmp/proj", json: true))
+        #expect(throws: CLIParseError.self) {
+            _ = try CLIParser.parse(["approvals", "add"])
+        }
+        #expect(throws: CLIParseError.self) {
+            _ = try CLIParser.parse(["approvals", "bogus"])
+        }
         #expect(try CLIParser.parse(["console", "--tab", "pool", "--new-task", "--snapshot", "/tmp/pool.png"]) ==
             .console(tab: "pool", snapshotPath: "/tmp/pool.png", showNewTask: true))
         #expect(try CLIParser.parse(["console", "--lang", "zh-CN", "--tab", "integrations"]) ==
@@ -817,6 +1077,18 @@ struct CLISetupTests {
             _ = try AgentSetup.run(agent: .claude, binaryPath: "/usr/local/bin/castor", home: corruptHome, dryRun: false)
         }
         #expect(try String(contentsOf: brokenClaude, encoding: .utf8) == "{broken")
+
+        // Whitespace-only JSON MCP config should be initialized cleanly rather than failing JSON parsing
+        let wsHome = FileManager.default.temporaryDirectory.appendingPathComponent("castor-ws-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: wsHome, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: wsHome) }
+        let wsClaude = wsHome.appendingPathComponent(".claude.json", isDirectory: false)
+        try "   \n\t  ".write(to: wsClaude, atomically: true, encoding: .utf8)
+        let wsPlan = try AgentSetup.run(agent: .claude, binaryPath: "/usr/local/bin/castor", home: wsHome, dryRun: false)
+        #expect(!wsPlan.actions.isEmpty)
+        let wsUpdated = try String(contentsOf: wsClaude, encoding: .utf8)
+        #expect(wsUpdated.contains("mcpServers"))
+        #expect(wsUpdated.contains("castor"))
 
         // Standalone ensureWorkerSkillInstalled works even without configuring any editor
         let workerOnlyHome = FileManager.default.temporaryDirectory.appendingPathComponent("castor-worker-only-\(UUID().uuidString)", isDirectory: true)
@@ -897,6 +1169,10 @@ private final class DummyLANAXDriver: AXDriving, @unchecked Sendable {
     func renameConv(convId: String, title: String) async throws -> Bool { _ = (convId, title); return true }
     func allowToolOrBackupConfirmation(convId: String) async throws -> AXAttentionActionResult {
         AXAttentionActionResult(convId: convId)
+    }
+    func answerConfirmation(convId: String, expectTitle: String, buttonLabel: String) async throws -> Bool {
+        _ = (convId, expectTitle, buttonLabel)
+        return true
     }
     func inspectComposerDraft(includeText: Bool) async throws -> AXDraftInfo {
         _ = includeText

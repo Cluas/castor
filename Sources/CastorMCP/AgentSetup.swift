@@ -269,7 +269,10 @@ public enum AgentSetup {
         var root: [String: JSONValue] = [:]
         if fm.fileExists(atPath: url.path) {
             let data = try Data(contentsOf: url)
-            if !data.isEmpty {
+            let isWhitespaceOnly = String(data: data, encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .isEmpty ?? data.isEmpty
+            if !isWhitespaceOnly {
                 let obj: [String: JSONValue]
                 do {
                     let decoded = try CDPCodec.decoder.decode(JSONValue.self, from: data)

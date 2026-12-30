@@ -255,4 +255,208 @@ struct CastorProtocolTests {
         #expect(e3.pct == 100)
         #expect(e3.message == "Suite passed")
     }
+
+    @Test("FolderApprovalsStore blocks sensitive paths, enforces 0600, matches subdirs, and resolves choices")
+    func folderApprovalsStoreAndConfirmationHelpers() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("castor-approvals-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fakeHome = root.appendingPathComponent("home", isDirectory: true)
+        let workDir = fakeHome.appendingPathComponent("code/castor", isDirectory: true)
+        let siblingDir = fakeHome.appendingPathComponent("code/castor2", isDirectory: true)
+        let nestedDir = workDir.appendingPathComponent("Sources", isDirectory: true)
+        let sshDir = fakeHome.appendingPathComponent(".ssh", isDirectory: true)
+        let sshKeys = sshDir.appendingPathComponent("keys", isDirectory: true)
+        let libDir = fakeHome.appendingPathComponent("Library", isDirectory: true)
+        let keychainDir = libDir.appendingPathComponent("Keychains", isDirectory: true)
+        for dir in [workDir, siblingDir, nestedDir, sshKeys, keychainDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        // Sensitive/forbidden checks against fakeHome
+        #expect(FolderApprovalsStore.isSensitiveOrForbidden("/", homeDir: fakeHome.path))
+        #expect(FolderApprovalsStore.isSensitiveOrForbidden(fakeHome.path, homeDir: fakeHome.path))
+        #expect(FolderApprovalsStore.isSensitiveOrForbidden("~", homeDir: FileManager.default.homeDirectoryForCurrentUser.path))
+        for rel in FolderApprovalsStore.neverAutoAllowRelPaths {
+            let p = fakeHome.appendingPathComponent(rel).path
+            #expect(FolderApprovalsStore.isSensitiveOrForbidden(p, homeDir: fakeHome.path), "Expected \(rel) to be forbidden")
+        }
+        #expect(FolderApprovalsStore.isSensitiveOrForbidden(sshKeys.path, homeDir: fakeHome.path))
+        #expect(FolderApprovalsStore.isSensitiveOrForbidden(libDir.path, homeDir: fakeHome.path))
+        #expect(FolderApprovalsStore.isSensitiveOrForbidden(fakeHome.appendingPathComponent(".config").path, homeDir: fakeHome.path))
+        #expect(!FolderApprovalsStore.isSensitiveOrForbidden(workDir.path, homeDir: fakeHome.path))
+
+        // Persistence & POSIX permissions (0700 dir, 0600 file)
+        let approvalsDir = root.appendingPathComponent("state", isDirectory: true)
+        let approvalsFile = approvalsDir.appendingPathComponent("approvals.json", isDirectory: false)
+        let store = FolderApprovalsStore(fileURL: approvalsFile)
+
+        let badHome = store.add(path: NSHomeDirectory(), source: "test")
+        #expect(!badHome.ok)
+        let badRoot = store.add(path: "/", source: "test")
+        #expect(!badRoot.ok)
+        let badSSH = store.add(path: "~/.ssh", source: "test")
+        #expect(!badSSH.ok)
+
+        let added = store.add(path: workDir.path, source: "console")
+        #expect(added.ok)
+        #expect(added.folders.count == 1)
+        let reloaded = store.load()
+        #expect(reloaded.count == 1)
+        #expect(reloaded.first?.source == "console")
+
+        let dirAttrs = try FileManager.default.attributesOfItem(atPath: approvalsDir.path)
+        let fileAttrs = try FileManager.default.attributesOfItem(atPath: approvalsFile.path)
+        #expect((dirAttrs[.posixPermissions] as? Int) == 0o700)
+        #expect((fileAttrs[.posixPermissions] as? Int) == 0o600)
+
+        // Subdirectory & sibling prefix matching
+        #expect(FolderApprovalsStore.isApproved(workDir.path, rules: reloaded, homeDir: fakeHome.path))
+        #expect(FolderApprovalsStore.isApproved(nestedDir.path, rules: reloaded, homeDir: fakeHome.path))
+        #expect(!FolderApprovalsStore.isApproved(siblingDir.path, rules: reloaded, homeDir: fakeHome.path))
+        let pollutedRules = [FolderApprovalRule(path: sshDir.path, addedAt: Date(), source: "manual")]
+        #expect(!FolderApprovalsStore.isApproved(sshKeys.path, rules: pollutedRules, homeDir: fakeHome.path))
+
+        let revoked = store.revoke(path: workDir.path)
+        #expect(revoked.revoked)
+        #expect(store.load().isEmpty)
+
+        // Pure confirmation helpers
+        let resolved = FolderApprovalsStore.resolveFolderNames(
+            ["castor", "repo"],
+            connectedFolders: [workDir.path, "/tmp/a/repo", "/tmp/b/repo"]
+        )
+        #expect(resolved["castor"] == CastorPaths.canonicalPath(workDir.path))
+        #expect(resolved["repo"] == "")
+
+        let zhButtons = FolderApprovalsStore.confirmationButtons(from: ["拒绝", "允许", "了解更多"])
+        #expect(zhButtons.allow == "允许")
+        #expect(zhButtons.deny == "拒绝")
+
+        let folderCard = ConfirmationCard(
+            kind: "folder_access",
+            title: "Allow access to castor?",
+            body: "Gemini needs folder access",
+            names: ["castor"],
+            buttons: ["Cancel", "Allow", "Details"]
+        )
+        let opts = FolderApprovalsStore.confirmationOptions(for: folderCard)
+        #expect(opts == ["allow", "always", "deny", "Details"])
+
+        let genericCard = ConfirmationCard(
+            kind: "generic",
+            title: "Run command?",
+            body: "",
+            names: [],
+            buttons: ["Allow", "Cancel"]
+        )
+        #expect(FolderApprovalsStore.confirmationOptions(for: genericCard) == ["allow", "deny"])
+
+        let pending = PendingConfirmation(
+            id: "q1",
+            kind: folderCard.kind,
+            title: folderCard.title,
+            body: folderCard.body,
+            names: folderCard.names,
+            paths: ["castor": workDir.path],
+            buttons: folderCard.buttons,
+            options: opts,
+            askedAt: Date()
+        )
+        #expect(FolderApprovalsStore.resolveChoiceButton(pending: pending, choice: "allow") == "Allow")
+        #expect(FolderApprovalsStore.resolveChoiceButton(pending: pending, choice: "always") == "Allow")
+        #expect(FolderApprovalsStore.resolveChoiceButton(pending: pending, choice: "deny") == "Cancel")
+        #expect(FolderApprovalsStore.resolveChoiceButton(pending: pending, choice: "Details") == "Details")
+        #expect(FolderApprovalsStore.resolveChoiceButton(pending: pending, choice: "bogus") == nil)
+    }
+
+    @Test("TaskDetailResult decodes backwards-compatibly without confirmation keys")
+    func taskDetailBackwardsCompatibleDecode() throws {
+        let task = TaskRecord(
+            taskId: "t-compat",
+            nonce: "n1",
+            accountAlias: "user1",
+            projectDir: "/tmp/p",
+            mountDir: "/tmp/p",
+            phase: .running,
+            briefText: "hi",
+            resultPath: "/tmp/p/r.md",
+            mailboxDir: "/tmp/p"
+        )
+        let encodedTask = try CDPCodec.encoder.encode(task)
+        let taskString = try #require(String(data: encodedTask, encoding: .utf8))
+        let legacyJSON = "{\"task\":\(taskString),\"events\":[]}"
+        let decoded = try CDPCodec.decoder.decode(TaskDetailResult.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.task.taskId == "t-compat")
+        #expect(decoded.pendingConfirmation == nil)
+        #expect(decoded.confirmations.isEmpty)
+    }
+
+    @Test("AccountsConfigStore persists 0600 config, matches longest-prefix routes, resolves nicknames, and hashes menu labels")
+    func accountsConfigStoreOperations() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("castor-accounts-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("accounts.json", isDirectory: false)
+        let store = AccountsConfigStore(fileURL: fileURL)
+
+        var cfg = try store.setNickname(alias: "user1", nickname: "Personal Ultra")
+        cfg = try store.setNickname(alias: "user2", nickname: "Work")
+        cfg = try store.setPolicy(autoRoute: true, adaptiveFailover: false, minCooldownSec: 8.0)
+        _ = try store.addRoute(pattern: "/Users/example/work/*", accountAlias: "user2")
+        let subRes = try store.addRoute(pattern: "/Users/example/work/special/*", accountAlias: "user1")
+        cfg = subRes.config
+
+        #expect(cfg.nicknames["user1"] == "Personal Ultra")
+        #expect(cfg.autoRouteSwitchEnabled == true)
+        #expect(cfg.adaptiveFailoverEnabled == false)
+        #expect(cfg.minSwitchCooldownSec == 8.0)
+        #expect(cfg.routes.count == 2)
+
+        // Longest prefix match wins
+        let deepMatch = AccountsConfigStore.matchRoute(
+            forDir: "/Users/example/work/special/repo",
+            routes: cfg.routes
+        )
+        #expect(deepMatch?.accountAlias == "user1")
+        let parentMatch = AccountsConfigStore.matchRoute(
+            forDir: "/Users/example/work/other",
+            routes: cfg.routes
+        )
+        #expect(parentMatch?.accountAlias == "user2")
+
+        // Alias resolution supports exact alias, nickname, and "Account N" fallback
+        let known = ["user1", "user2", "user3"]
+        #expect(AccountsConfigStore.resolveAlias(query: "Personal Ultra", knownAliases: known, nicknames: cfg.nicknames) == "user1")
+        #expect(AccountsConfigStore.resolveAlias(query: "USER2", knownAliases: known, nicknames: cfg.nicknames) == "user2")
+        #expect(AccountsConfigStore.resolveAlias(query: "Account 3", knownAliases: known, nicknames: cfg.nicknames) == "user3")
+
+        // Fingerprint hashing is deterministic and never preserves raw email
+        let fp1 = AccountsConfigStore.fingerprint(forMenuLabel: " Alice@Example.COM ")
+        let fp2 = AccountsConfigStore.fingerprint(forMenuLabel: "alice@example.com")
+        #expect(fp1 == fp2)
+        #expect(fp1.count == 16)
+        #expect(!fp1.contains("alice"))
+
+        // Detected email display priority (custom nickname > detected email > Account N) & email alias lookup
+        cfg = try store.upsertMenuMapping(alias: "user1", labelFingerprint: fp1, menuIndex: 0, displayLabel: "alice@example.com")
+        cfg = try store.upsertMenuMapping(alias: "user3", labelFingerprint: AccountsConfigStore.fingerprint(forMenuLabel: "bob@example.com"), menuIndex: 2, displayLabel: "bob@example.com")
+        let detected = AccountsConfigStore.detectedLabels(from: cfg.menuMappings)
+        #expect(AccountsConfigStore.displayName(forAlias: "user1", nicknames: cfg.nicknames, detectedLabels: detected) == "Personal Ultra")
+        #expect(AccountsConfigStore.displayName(forAlias: "user3", nicknames: cfg.nicknames, detectedLabels: detected) == "bob@example.com")
+        #expect(AccountsConfigStore.resolveAlias(query: "BOB@EXAMPLE.COM", knownAliases: known, nicknames: cfg.nicknames, detectedLabels: detected) == "user3")
+        #expect(AccountsConfigStore.resolveAlias(query: "bob", knownAliases: known, nicknames: cfg.nicknames, detectedLabels: detected) == "user3")
+
+        // Check POSIX 0600 file permissions
+        let attrs = try FileManager.default.attributesOfItem(atPath: fileURL.path)
+        let perm = (attrs[.posixPermissions] as? Int) ?? 0
+        #expect(perm == 0o600)
+
+        let removed = try store.removeRoute(id: subRes.rule.id)
+        #expect(removed.removed == true)
+        #expect(removed.config.routes.count == 1)
+    }
 }

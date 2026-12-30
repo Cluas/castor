@@ -1663,6 +1663,358 @@ struct CastorDaemonTests {
         #expect(detail.task.error?.message.contains("invalid done.json after nudge:") == true)
         #expect(detail.events.contains(where: { $0.eventType == "ctp.receipt_rejected" }))
     }
+
+    @Test("Folder confirmation relay, always trust persistence, auto-allow, mcp rejection, and stale clearance")
+    func folderConfirmationRelayTrustAndStaleClearance() async throws {
+        let root = try makeTempTestDir(prefix: "confirm-relay")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let proj = root.appendingPathComponent("proj", isDirectory: true)
+        try FileManager.default.createDirectory(at: proj, withIntermediateDirectories: true)
+        let approvalsURL = root.appendingPathComponent("approvals.json", isDirectory: false)
+
+        var cfg = fastConfig()
+        cfg.approvalsFileURL = approvalsURL
+        cfg.attentionTimeoutSec = 0.05
+        cfg.confirmWaitSec = 10.0
+
+        let store = InMemoryStore()
+        let ax = MockAXDriver(connectedFolders: [proj.path])
+        let card = ConfirmationCard(
+            kind: "folder_access",
+            title: "Allow access to proj?",
+            body: "Gemini needs read access",
+            names: ["proj"],
+            buttons: ["Cancel", "Allow"]
+        )
+        await ax.setAttentionBehavior { convId in
+            AXAttentionActionResult(
+                convId: convId,
+                toolAllowed: nil,
+                backupSkipped: false,
+                stillNeedsAttention: true,
+                confirmation: card
+            )
+        }
+
+        let supervisor = TaskSupervisor(store: store, ax: ax, config: cfg)
+        await supervisor.start()
+        defer { Task { await supervisor.stop() } }
+
+        // First task: needs attention -> relays pendingConfirmation (does NOT prematurely fail after 0.05s attentionTimeoutSec!)
+        let submit1 = try await supervisor.submit(TaskSubmitParams(
+            dir: proj.path,
+            briefText: "Task 1 needing folder approval"
+        ))
+        let tid1 = submit1.task.taskId
+        let convId1 = try #require(submit1.task.convId)
+        await ax.setSidebarConv(SidebarConvSnapshot(
+            convId: convId1,
+            titleDesc: "Task 1",
+            isBusy: false,
+            needsAttention: true,
+            isSelected: true
+        ))
+
+        let gotPending = await waitUntil(timeoutSec: 2.0) {
+            (try? await supervisor.get(TaskGetParams(taskId: tid1)).pendingConfirmation) != nil
+        }
+        #expect(gotPending)
+
+        // Ensure confirmWaitSec (10s) holds task open past 0.05s attentionTimeoutSec
+        try await Task.sleep(nanoseconds: 120_000_000)
+        let detailBefore = try await supervisor.get(TaskGetParams(taskId: tid1))
+        #expect(detailBefore.task.phase == .needsAttention)
+        #expect(detailBefore.pendingConfirmation?.options == ["allow", "always", "deny"])
+        #expect(detailBefore.events.contains(where: { $0.eventType == "confirmation.requested" }))
+
+        // "always" via MCP must be rejected with invalidArgs
+        do {
+            _ = try await supervisor.respond(TaskRespondParams(taskId: tid1, choice: "always", source: "mcp"))
+            Issue.record("Expected invalidArgs for choice=always from mcp")
+        } catch let err as CastorError {
+            #expect(err.code == .invalidArgs)
+        }
+
+        // ExpectTitle mismatch clears stale confirmation cleanly
+        await ax.setAnswerBehavior { _, _, _ in false }
+        let staleRes = try await supervisor.respond(TaskRespondParams(taskId: tid1, choice: "allow", source: "cli"))
+        #expect(staleRes.answered == false)
+        let detailAfterStale = try await supervisor.get(TaskGetParams(taskId: tid1))
+        #expect(detailAfterStale.pendingConfirmation?.id != detailBefore.pendingConfirmation?.id)
+        #expect(detailAfterStale.events.contains(where: { $0.eventType == "confirmation.stale" }))
+
+        // Wait for re-relay, then answer with choice=always from Console -> trusts folder and answers confirmation
+        let reRelayed = await waitUntil(timeoutSec: 2.0) {
+            (try? await supervisor.get(TaskGetParams(taskId: tid1)).pendingConfirmation) != nil
+        }
+        #expect(reRelayed)
+
+        await ax.setAnswerBehavior { _, _, _ in true }
+        let respondRes = try await supervisor.respond(TaskRespondParams(taskId: tid1, choice: "always", source: "console"))
+        #expect(respondRes.answered == true)
+        #expect(respondRes.remembered.contains(CastorPaths.canonicalPath(proj.path)))
+
+        let detailAfterAnswer = try await supervisor.get(TaskGetParams(taskId: tid1))
+        #expect(detailAfterAnswer.pendingConfirmation == nil)
+        #expect(detailAfterAnswer.confirmations.count == 1)
+        #expect(detailAfterAnswer.confirmations.first?.choice == "always")
+        #expect(detailAfterAnswer.events.contains(where: { $0.eventType == "confirmation.answered" }))
+
+        // Complete task 1 cleanly
+        let receipt1 = CTPDoneReceipt(
+            taskId: tid1,
+            nonce: submit1.task.nonce,
+            status: .ok,
+            summary: "Done 1"
+        )
+        try CDPCodec.encoder.encode(receipt1).write(
+            to: URL(fileURLWithPath: submit1.task.mailboxDir).appendingPathComponent("done.json"),
+            options: .atomic
+        )
+        _ = await waitUntil(timeoutSec: 2.0) {
+            (try? await supervisor.get(TaskGetParams(taskId: tid1)).task.phase) == .done
+        }
+
+        // Task 2 in the same trusted folder: auto-allows without pausing for confirmation
+        let answerCountBeforeTask2 = await ax.answerCalls.count
+        let submit2 = try await supervisor.submit(TaskSubmitParams(
+            dir: proj.path,
+            briefText: "Task 2 should auto-allow"
+        ))
+        let tid2 = submit2.task.taskId
+        let convId2 = try #require(submit2.task.convId)
+        await ax.setSidebarConv(SidebarConvSnapshot(
+            convId: convId2,
+            titleDesc: "Task 2",
+            isBusy: false,
+            needsAttention: true,
+            isSelected: true
+        ))
+
+        let autoAllowed = await waitUntil(timeoutSec: 2.0) {
+            guard let detail = try? await supervisor.get(TaskGetParams(taskId: tid2)) else { return false }
+            return detail.events.contains(where: { $0.eventType == "confirmation.auto_allowed" })
+        }
+        #expect(autoAllowed)
+        #expect(await ax.answerCalls.count == answerCountBeforeTask2 + 1)
+    }
+
+    @Test("CDP RPC approvals.list, approvals.add (with sensitive guard), and approvals.revoke round-trip")
+    func cdpApprovalsRPCRoundTrip() async throws {
+        let root = try makeTempTestDir(prefix: "approvals-rpc")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let safeDir = root.appendingPathComponent("safe-workspace", isDirectory: true)
+        try FileManager.default.createDirectory(at: safeDir, withIntermediateDirectories: true)
+        let approvalsURL = root.appendingPathComponent("approvals.json", isDirectory: false)
+
+        var cfg = fastConfig()
+        cfg.approvalsFileURL = approvalsURL
+        let socketURL = root.appendingPathComponent("castor.sock", isDirectory: false)
+        let daemon = DaemonService(
+            store: InMemoryStore(),
+            ax: MockAXDriver(connectedFolders: [safeDir.path]),
+            socketURL: socketURL,
+            supervisorConfig: cfg
+        )
+        try await daemon.start()
+        defer { Task { await daemon.stop() } }
+
+        let client = try TestUnixClient(socketURL: socketURL)
+
+        let initialList = try #require(client.rpc(method: "approvals.list").result).decode(ApprovalsListResult.self)
+        #expect(initialList.folders.isEmpty)
+
+        // Sensitive ~/.ssh must be rejected
+        let sshAdd = try #require(client.rpc(
+            method: "approvals.add",
+            params: try JSONValue.encodeToValue(ApprovalAddParams(path: "~/.ssh", source: "cli"))
+        ).result).decode(ApprovalAddResult.self)
+        #expect(sshAdd.ok == false)
+
+        // Valid folder add succeeds
+        let okAdd = try #require(client.rpc(
+            method: "approvals.add",
+            params: try JSONValue.encodeToValue(ApprovalAddParams(path: safeDir.path, source: "console"))
+        ).result).decode(ApprovalAddResult.self)
+        #expect(okAdd.ok == true)
+        #expect(okAdd.folders.count == 1)
+
+        let listed = try #require(client.rpc(method: "approvals.list").result).decode(ApprovalsListResult.self)
+        #expect(listed.folders.count == 1)
+
+        let revoked = try #require(client.rpc(
+            method: "approvals.revoke",
+            params: try JSONValue.encodeToValue(ApprovalRevokeParams(path: safeDir.path))
+        ).result).decode(ApprovalRevokeResult.self)
+        #expect(revoked.revoked == true)
+        #expect(revoked.folders.isEmpty)
+    }
+
+    @Test("Multi-account adaptive routing, busy drain barrier, batch affinity, and quota failover")
+    func multiAccountAdaptiveRoutingAndDrainBarrier() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/castor-multi-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let dirPersonal = dir.appendingPathComponent("personal_repo", isDirectory: true)
+        let dirWork = dir.appendingPathComponent("work_repo", isDirectory: true)
+        let dirShared = dir.appendingPathComponent("shared_repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: dirPersonal, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirWork, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirShared, withIntermediateDirectories: true)
+
+        let ax = MockAXDriver(connectedFolders: [dirPersonal.path, dirShared.path], activeUserAlias: "user1")
+        await ax.configureMultiAccount(
+            activeAlias: "user1",
+            storedAliases: ["user1", "user2"],
+            foldersByAccount: [
+                "user1": [dirPersonal.path, dirShared.path],
+                "user2": [dirWork.path, dirShared.path],
+            ]
+        )
+        let store = InMemoryStore()
+        let sockURL = dir.appendingPathComponent("castor.sock")
+        let accountsURL = dir.appendingPathComponent("accounts.json")
+        let supCfg = TaskSupervisorConfig(
+            sidebarPollIntervalSec: 0.08,
+            watchdogIntervalSec: 1.0,
+            mailboxDebounceSec: 0.02,
+            mailboxPollIntervalSec: 0.04,
+            accountsFileURL: accountsURL
+        )
+        let daemon = DaemonService(store: store, ax: ax, socketURL: sockURL, supervisorConfig: supCfg)
+        try await daemon.start()
+        defer { Task { await daemon.stop() } }
+
+        let client = try TestUnixClient(socketURL: sockURL)
+
+        // Nickname & routing configuration
+        let nickRes = try #require(client.rpc(
+            method: "account.setNickname",
+            params: try JSONValue.encodeToValue(AccountNicknameParams(alias: "user1", nickname: "Personal"))
+        ).result).decode(AccountsListResult.self)
+        _ = try #require(client.rpc(
+            method: "account.setNickname",
+            params: try JSONValue.encodeToValue(AccountNicknameParams(alias: "user2", nickname: "Work"))
+        ).result)
+        #expect(nickRes.accounts.count == 2)
+
+        _ = try #require(client.rpc(
+            method: "account.setPolicy",
+            params: try JSONValue.encodeToValue(AccountPolicyParams(autoRouteSwitchEnabled: true, adaptiveFailoverEnabled: true, minSwitchCooldownSec: 0))
+        ).result)
+
+        // 1. Dispatch active task on user1 (Personal)
+        let t1 = try #require(client.rpc(
+            method: "task.submit",
+            params: try JSONValue.encodeToValue(TaskSubmitParams(dir: dirPersonal.path, briefText: "work on personal"))
+        ).result).decode(TaskSubmitResult.self)
+        #expect(t1.task.accountAlias == "user1")
+        #expect(t1.task.phase == .running)
+
+        // 2. Submit task for dirWork (owned only by user2) while user1 is busy -> must queue in drain barrier (not interrupt user1)
+        let t2 = try #require(client.rpc(
+            method: "task.submit",
+            params: try JSONValue.encodeToValue(TaskSubmitParams(dir: dirWork.path, briefText: "work on work_repo"))
+        ).result).decode(TaskSubmitResult.self)
+        #expect(t2.task.accountAlias == "user2")
+        #expect(t2.task.phase == .queued)
+
+        let midAccounts = try #require(client.rpc(method: "account.list").result).decode(AccountsListResult.self)
+        #expect(midAccounts.activeAlias == "user1")
+        #expect(midAccounts.pendingSwitch?.targetAlias == "user2")
+
+        // 3. Batch affinity: submit a second queued task for user1 while pendingSwitch -> should stay queued for user1 or wait cleanly, and let t1 finish
+        let t1Done = CTPDoneReceipt(
+            taskId: t1.task.taskId,
+            nonce: t1.task.nonce,
+            status: .ok,
+            summary: "Done personal",
+            changedFiles: []
+        )
+        let t1DoneData = try CDPCodec.encoder.encode(t1Done)
+        try t1DoneData.write(to: URL(fileURLWithPath: t1.task.mailboxDir).appendingPathComponent("done.json"))
+
+        // Wait up to 2s for drain barrier to switch Gemini to user2 and dispatch t2!
+        var switchedAndDispatched = false
+        for _ in 0..<40 {
+            let detail2 = try #require(client.rpc(
+                method: "task.get",
+                params: try JSONValue.encodeToValue(TaskGetParams(taskId: t2.task.taskId))
+            ).result).decode(TaskDetailResult.self)
+            let curAccts = try #require(client.rpc(method: "account.list").result).decode(AccountsListResult.self)
+            if curAccts.activeAlias == "user2" && detail2.task.phase == .running {
+                switchedAndDispatched = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(switchedAndDispatched)
+
+        // Finish t2 so user2 becomes idle
+        let t2Detail = try #require(client.rpc(
+            method: "task.get",
+            params: try JSONValue.encodeToValue(TaskGetParams(taskId: t2.task.taskId))
+        ).result).decode(TaskDetailResult.self)
+        let t2DoneData = try CDPCodec.encoder.encode(CTPDoneReceipt(
+            taskId: t2Detail.task.taskId,
+            nonce: t2Detail.task.nonce,
+            status: .ok,
+            summary: "Done work",
+            changedFiles: []
+        ))
+        try t2DoneData.write(to: URL(fileURLWithPath: t2Detail.task.mailboxDir).appendingPathComponent("done.json"))
+        try await Task.sleep(nanoseconds: 120_000_000)
+
+        // 4. Quota limit failure on user2 marks user2 in cooldown and fails over dirShared to user1!
+        await ax.enqueueDispatchErrors([
+            CastorError(code: .convUnhealthy, message: "Usage limit reached on this account", retryable: false),
+        ])
+        let failedSubmit = try client.rpc(
+            method: "task.submit",
+            params: try JSONValue.encodeToValue(TaskSubmitParams(dir: dirShared.path, briefText: "trigger limit"))
+        )
+        #expect(failedSubmit.error != nil)
+
+        let afterLimit = try #require(client.rpc(method: "account.list").result).decode(AccountsListResult.self)
+        let user2Info = try #require(afterLimit.accounts.first(where: { $0.alias == "user2" }))
+        #expect(user2Info.status == "cooldown")
+
+        // Subsequent submit on dirShared automatically fails over from cooldown user2 -> healthy user1
+        let tFailover = try #require(client.rpc(
+            method: "task.submit",
+            params: try JSONValue.encodeToValue(TaskSubmitParams(dir: dirShared.path, briefText: "failover task"))
+        ).result).decode(TaskSubmitResult.self)
+        #expect(tFailover.task.accountAlias == "user1")
+        #expect(tFailover.task.phase == .running)
+
+        // 5. Sync real account labels/emails from inspectAccountMenu without switching & resolve by email
+        let syncedList = try #require(client.rpc(
+            method: "account.list",
+            params: try JSONValue.encodeToValue(AccountListParams(syncLabels: true))
+        ).result).decode(AccountsListResult.self)
+        let u1Synced = try #require(syncedList.accounts.first(where: { $0.alias == "user1" }))
+        let u2Synced = try #require(syncedList.accounts.first(where: { $0.alias == "user2" }))
+        #expect(u1Synced.email == "user1@example.com")
+        #expect(u2Synced.email == "user2@example.com")
+        // user1 has custom nickname "Personal", user2 has custom nickname "Work"; clearing user2 falls back to detected email
+        #expect(u1Synced.nickname == "Personal")
+        #expect(u2Synced.nickname == "Work")
+        let clearedList = try #require(client.rpc(
+            method: "account.setNickname",
+            params: try JSONValue.encodeToValue(AccountNicknameParams(alias: "user2", nickname: ""))
+        ).result).decode(AccountsListResult.self)
+        let u2AfterClear = try #require(clearedList.accounts.first(where: { $0.alias == "user2" }))
+        #expect(u2AfterClear.nickname == "user2@example.com")
+
+        // Switch by email passes cleanly
+        let switchByEmail = try #require(client.rpc(
+            method: "account.switch",
+            params: try JSONValue.encodeToValue(AccountSwitchParams(account: "user2@example.com", waitForIdle: false))
+        ).result).decode(AccountSwitchResult.self)
+        #expect(switchByEmail.targetAlias == "user2")
+    }
 }
 
 private actor HiddenAttemptFlag {

@@ -284,7 +284,7 @@ public enum TaskWaiter {
         case "ctp.heartbeat":
             return triggers.contains(.all) ? "progress" : nil
 
-        case "ctp.blocked", "phase.needs_attention", "phase.blocked":
+        case "ctp.blocked", "phase.needs_attention", "phase.blocked", "confirmation.requested":
             if triggers.contains(.needsAttention) || triggers.contains(.all) {
                 return "needs_attention"
             }
@@ -296,11 +296,12 @@ public enum TaskWaiter {
         case "phase.done", "phase.partial", "phase.failed", "phase.timeout", "phase.lost", "phase.cancelled":
             return (triggers.contains(.terminal) || triggers.contains(.all)) ? "terminal" : nil
 
-        case "ctp.progress", "ctp.milestone", "attention.handled", "task.resumed_after_restart":
+        case "ctp.progress", "ctp.milestone", "attention.handled", "task.resumed_after_restart",
+             "confirmation.auto_allowed", "confirmation.answered":
             return (triggers.contains(.progress) || triggers.contains(.all)) ? "progress" : nil
 
         case "phase.queued", "phase.leasing", "phase.dispatching", "phase.running", "phase.verifying",
-             "task.nudge", "ctp.receipt_rejected", "task.steer", "task.steer_warning":
+             "task.nudge", "ctp.receipt_rejected", "task.steer", "task.steer_warning", "confirmation.stale":
             return (triggers.contains(.state) || triggers.contains(.all)) ? "state" : nil
 
         default:

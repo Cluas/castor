@@ -24,6 +24,11 @@ public struct TaskSupervisorConfig: Sendable, Equatable {
     public var maxDeleteAttempts: Int
     public var ephemeralCleanupPollIntervalSec: Double
     public var ephemeralCleanupMaxWaitSec: Double
+    public var confirmWaitSec: TimeInterval
+    public var connectedFoldersSettleSec: TimeInterval
+    public var connectedFoldersPollSec: TimeInterval
+    public var approvalsFileURL: URL?
+    public var accountsFileURL: URL?
 
     public init(
         sidebarPollIntervalSec: Double = 2.0,
@@ -47,7 +52,12 @@ public struct TaskSupervisorConfig: Sendable, Equatable {
         maxSlotTurns: Int = 15,
         maxDeleteAttempts: Int = 5,
         ephemeralCleanupPollIntervalSec: Double = 0.5,
-        ephemeralCleanupMaxWaitSec: Double = 6.0
+        ephemeralCleanupMaxWaitSec: Double = 6.0,
+        confirmWaitSec: TimeInterval = 1800.0,
+        connectedFoldersSettleSec: TimeInterval = 15.0,
+        connectedFoldersPollSec: TimeInterval = 0.5,
+        approvalsFileURL: URL? = nil,
+        accountsFileURL: URL? = nil
     ) {
         self.sidebarPollIntervalSec = sidebarPollIntervalSec
         self.watchdogIntervalSec = watchdogIntervalSec
@@ -71,6 +81,11 @@ public struct TaskSupervisorConfig: Sendable, Equatable {
         self.maxDeleteAttempts = maxDeleteAttempts
         self.ephemeralCleanupPollIntervalSec = ephemeralCleanupPollIntervalSec
         self.ephemeralCleanupMaxWaitSec = ephemeralCleanupMaxWaitSec
+        self.confirmWaitSec = confirmWaitSec
+        self.connectedFoldersSettleSec = connectedFoldersSettleSec
+        self.connectedFoldersPollSec = connectedFoldersPollSec
+        self.approvalsFileURL = approvalsFileURL
+        self.accountsFileURL = accountsFileURL
     }
 }
 
@@ -84,6 +99,9 @@ public actor TaskSupervisor {
         var nudged: Bool = false
         var nudgedAt: Date?
         var missingSidebarTicks: Int = 0
+        var pendingConfirmation: PendingConfirmation?
+        var confirmationSeq: Int = 0
+        var confirmations: [ConfirmationAuditEntry] = []
     }
 
     private struct Subscriber {
@@ -91,16 +109,32 @@ public actor TaskSupervisor {
         let continuation: AsyncStream<CDPEvent>.Continuation
     }
 
+    private struct DeferredDispatch {
+        var task: TaskRecord
+        var mailbox: MailboxPaths
+        var allowFolderMenu: Bool
+    }
+
     private let store: any CastorStoring
     private let ax: any AXDriving
     private let scheduler: SlotScheduler
     public let config: TaskSupervisorConfig
+    public let approvalsStore: FolderApprovalsStore
+    public let accountsStore: AccountsConfigStore
 
     private var activeTasks: [String: ActiveTaskContext] = [:]
     private var subscribers: [UUID: Subscriber] = [:]
     private var observerTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var isStarted = false
+
+    // Multi-account adaptive routing, drain barrier & cooldown state
+    private var accountCooldowns: [String: (until: Date, reason: String)] = [:]
+    private var pendingAccountSwitch: PendingAccountSwitch? = nil
+    private var deferredDispatches: [String: [DeferredDispatch]] = [:]
+    private var lastAccountSwitchAt: Date = .distantPast
+    private var isProcessingAccountDrain = false
+    private var hasAutoSyncedAccountLabels = false
 
     // Watchdog & GC state
     private var wasScreenLocked = false
@@ -125,6 +159,12 @@ public actor TaskSupervisor {
             defaultReserveDurationSec: config.reserveDurationSec
         )
         self.config = config
+        self.approvalsStore = FolderApprovalsStore(
+            fileURL: config.approvalsFileURL ?? FolderApprovalsStore.defaultFileURL()
+        )
+        self.accountsStore = AccountsConfigStore(
+            fileURL: config.accountsFileURL ?? AccountsConfigStore.defaultFileURL()
+        )
     }
 
     // MARK: - Lifecycle
@@ -238,6 +278,8 @@ public actor TaskSupervisor {
             ctx.watcher.stop()
         }
         activeTasks.removeAll()
+        deferredDispatches.removeAll()
+        pendingAccountSwitch = nil
 
         for (_, cleanupTask) in cleanupTasks {
             cleanupTask.cancel()
@@ -340,18 +382,18 @@ public actor TaskSupervisor {
         let sys = await ax.systemState()
         try validateSystemReady(sys)
 
-        let mount = try await ax.resolveMount(targetDir: trimmedDir)
-        guard mount.folderMode != "unconnected", let rawMountDir = mount.mountDir else {
-            throw CastorError(
-                code: .unmountedDir,
-                message: "Directory is not mounted in Gemini.app: \(trimmedDir)",
-                remediation: "Connect this folder or an ancestor folder in Gemini.app first"
-            )
-        }
-
         let projectDir = CastorPaths.canonicalPath(trimmedDir)
-        let mountDir = CastorPaths.canonicalPath(rawMountDir)
-        let accountAlias = mount.activeUserAlias ?? sys.activeUserAlias ?? "default"
+        let currentActive = sys.activeUserAlias ?? "default"
+        let explicitRaw = params.account?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasExplicitAccount = explicitRaw.map { !$0.isEmpty && $0.lowercased() != "auto" } ?? false
+
+        let (targetAlias, mountDir, switchReason) = try await resolveAccountAndMount(
+            rawDir: trimmedDir,
+            projectDir: projectDir,
+            explicitAccount: hasExplicitAccount ? explicitRaw : nil,
+            sys: sys,
+            currentActive: currentActive
+        )
 
         let taskId = Self.generateTaskId()
         let nonce = Self.generateNonce()
@@ -369,10 +411,10 @@ public actor TaskSupervisor {
             createdAt: now
         )
 
-        var task = TaskRecord(
+        let task = TaskRecord(
             taskId: taskId,
             nonce: nonce,
-            accountAlias: accountAlias,
+            accountAlias: targetAlias,
             projectDir: projectDir,
             mountDir: mountDir,
             convId: nil,
@@ -395,7 +437,63 @@ public actor TaskSupervisor {
         try await store.saveTask(task)
         await recordTaskStateChange(task, message: "Task queued")
 
-        // Lease idle slot (best-effort; AX dispatch can still open a new conv if allowFolderMenu is true)
+        let allowFolderMenu = params.allowFolderMenu ?? true
+
+        if targetAlias != currentActive {
+            let cfg = accountsStore.load()
+            let activeBusyOnCurrent = activeTaskCount(for: currentActive)
+            let cooldownElapsed = Date().timeIntervalSince(lastAccountSwitchAt) >= cfg.minSwitchCooldownSec
+            if activeBusyOnCurrent == 0 && (hasExplicitAccount || cooldownElapsed) {
+                try await performSafeAccountSwitch(
+                    from: currentActive,
+                    to: targetAlias,
+                    reason: switchReason ?? "Adaptive account switch for \(projectDir)"
+                )
+            } else {
+                deferredDispatches[targetAlias, default: []].append(
+                    DeferredDispatch(task: task, mailbox: mailbox, allowFolderMenu: allowFolderMenu)
+                )
+                let cfgDisplay = AccountsConfigStore.displayName(forAlias: currentActive, nicknames: cfg.nicknames)
+                if pendingAccountSwitch == nil {
+                    let pending = PendingAccountSwitch(
+                        fromAlias: currentActive,
+                        targetAlias: targetAlias,
+                        queuedAt: Date(),
+                        reason: activeBusyOnCurrent > 0
+                            ? "Waiting for \(cfgDisplay) (\(activeBusyOnCurrent) active task(s)) to drain"
+                            : "Waiting for account switch cooldown"
+                    )
+                    pendingAccountSwitch = pending
+                    if let payload = try? JSONValue.encodeToValue(pending) {
+                        emitEvent(CDPEvent(event: "account.switch_queued", taskId: taskId, payload: payload))
+                    }
+                }
+                return TaskSubmitResult(task: task)
+            }
+        }
+
+        let dispatched = try await dispatchTaskNow(
+            initialTask: task,
+            mailbox: mailbox,
+            allowFolderMenu: allowFolderMenu,
+            convTitle: params.convTitle
+        )
+        return TaskSubmitResult(task: dispatched)
+    }
+
+    private func dispatchTaskNow(
+        initialTask: TaskRecord,
+        mailbox: MailboxPaths,
+        allowFolderMenu: Bool,
+        convTitle: String?
+    ) async throws -> TaskRecord {
+        var task = initialTask
+        let taskId = task.taskId
+        let nonce = task.nonce
+        let accountAlias = task.accountAlias
+        let projectDir = task.projectDir
+        let mountDir = task.mountDir
+
         task.phase = .leasing
         task.updatedAt = Date()
         try await store.saveTask(task)
@@ -430,7 +528,6 @@ public actor TaskSupervisor {
             nonce: nonce,
             isFollowup: false
         )
-        let allowFolderMenu = params.allowFolderMenu ?? true
 
         var lastError: CastorError?
         var dispatchResult: AXDispatchResult?
@@ -443,7 +540,7 @@ public actor TaskSupervisor {
                     dir: projectDir,
                     mountDir: mountDir,
                     prompt: wirePrompt,
-                    model: params.model,
+                    model: task.model,
                     preferredConvIds: preferred,
                     excludedConvIds: excluded,
                     allowFolderMenu: allowFolderMenu
@@ -523,7 +620,7 @@ public actor TaskSupervisor {
             now: Date()
         )
 
-        if let title = params.convTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+        if let title = convTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             _ = try? await ax.renameConv(convId: res.convId, title: title)
         }
 
@@ -538,8 +635,7 @@ public actor TaskSupervisor {
             if !ctx.task.phase.isTerminal {
                 await transitionTask(taskId, to: .running, message: "Dispatched to conversation \(res.convId)")
             }
-            let latest = await latestTaskRecord(taskId, fallback: ctx.task)
-            return TaskSubmitResult(task: latest)
+            return await latestTaskRecord(taskId, fallback: ctx.task)
         } else {
             // Already finalized while awaiting ax.dispatch: attach convId and release slot
             if var persisted = try await store.loadTask(taskId: taskId) {
@@ -553,9 +649,9 @@ public actor TaskSupervisor {
                     reserveOverrideSec: reserve,
                     now: Date()
                 )
-                return TaskSubmitResult(task: persisted)
+                return persisted
             }
-            return TaskSubmitResult(task: task)
+            return task
         }
     }
 
@@ -824,6 +920,24 @@ public actor TaskSupervisor {
             return TaskSubmitResult(task: task)
         }
 
+        // Remove if sitting in deferred account-switch queue before dispatch
+        var wasDeferred = false
+        for (alias, list) in deferredDispatches {
+            let kept = list.filter { $0.task.taskId != task.taskId }
+            if kept.count != list.count {
+                wasDeferred = true
+                if kept.isEmpty {
+                    deferredDispatches.removeValue(forKey: alias)
+                } else {
+                    deferredDispatches[alias] = kept
+                }
+            }
+        }
+        if wasDeferred, let pending = pendingAccountSwitch,
+           (deferredDispatches[pending.targetAlias]?.isEmpty ?? true) {
+            pendingAccountSwitch = nil
+        }
+
         let paths = activeTasks[task.taskId]?.mailbox ?? MailboxWatcher.mailboxPaths(
             projectDir: task.projectDir,
             mountDir: task.mountDir,
@@ -855,6 +969,200 @@ public actor TaskSupervisor {
         return TaskSubmitResult(task: updated)
     }
 
+    public func respond(_ params: TaskRespondParams) async throws -> TaskRespondResult {
+        let trimmedTaskId = params.taskId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let choice = params.choice.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTaskId.isEmpty, !choice.isEmpty else {
+            throw CastorError(code: .invalidArgs, message: "task.respond requires non-empty taskId and choice")
+        }
+        guard let ctx = activeTasks[trimmedTaskId], !ctx.task.phase.isTerminal else {
+            if let stored = try? await store.loadTask(taskId: trimmedTaskId) {
+                throw CastorError(
+                    code: .invalidArgs,
+                    message: "Task \(trimmedTaskId) is in terminal phase \(stored.phase.rawValue) and has no active confirmation."
+                )
+            }
+            throw CastorError(code: .notFound, message: "Task not found: \(trimmedTaskId)")
+        }
+        guard let pending = ctx.pendingConfirmation else {
+            throw CastorError(code: .invalidArgs, message: "Task \(trimmedTaskId) has no pending confirmation.")
+        }
+        if let cid = params.confirmationId?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !cid.isEmpty, cid != pending.id {
+            throw CastorError(
+                code: .invalidArgs,
+                message: "Confirmation ID mismatch: current pending confirmation is \(pending.id) \"\(pending.title)\"."
+            )
+        }
+        if choice == "always" && params.source == "mcp" {
+            throw CastorError(
+                code: .invalidArgs,
+                message: "\"always\" permanently trusts folders and requires direct user confirmation via Castor Console, `castor respond --task-id \(trimmedTaskId) --choice always`, or MCP elicitation."
+            )
+        }
+        guard let button = FolderApprovalsStore.resolveChoiceButton(pending: pending, choice: choice) else {
+            throw CastorError(
+                code: .invalidArgs,
+                message: "Invalid choice '\(choice)'; valid options: \(pending.options.joined(separator: ", "))"
+            )
+        }
+        guard let convId = ctx.task.convId else {
+            throw CastorError(code: .convUnhealthy, message: "Task \(trimmedTaskId) has no bound conversation ID.")
+        }
+
+        let connectedBefore = (choice == "always") ? (await ax.systemState().connectedFolders) : []
+        let answered = try await ax.answerConfirmation(
+            convId: convId,
+            expectTitle: pending.title,
+            buttonLabel: button
+        )
+
+        guard answered else {
+            let evId = try? await store.appendTaskEvent(TaskEventRecord(
+                taskId: trimmedTaskId,
+                eventType: "confirmation.stale",
+                message: "Confirmation card changed or was already dismissed: \(pending.title)"
+            ))
+            if var staleCtx = activeTasks[trimmedTaskId], staleCtx.pendingConfirmation?.id == pending.id {
+                staleCtx.pendingConfirmation = nil
+                activeTasks[trimmedTaskId] = staleCtx
+            }
+            emitEvent(CDPEvent(
+                event: "task.progress",
+                taskId: trimmedTaskId,
+                payload: Self.attachEventId(.object([
+                    "type": .string("confirmation_stale"),
+                    "message": .string("Confirmation card changed or was already dismissed; will re-check."),
+                ]), eventId: evId)
+            ))
+            return TaskRespondResult(
+                taskId: trimmedTaskId,
+                choice: choice,
+                button: button,
+                title: pending.title,
+                answered: false,
+                message: "Confirmation card changed or was already dismissed; will re-check."
+            )
+        }
+
+        var remembered: [String] = []
+        var notRemembered: [String] = []
+        if choice == "always" {
+            let unresolved = pending.names.filter { (pending.paths[$0] ?? "").isEmpty }
+            let added = unresolved.isEmpty ? [] : await collectNewlyConnectedFolders(before: connectedBefore, expectNames: unresolved)
+            for name in pending.names {
+                let cands = added.filter { URL(fileURLWithPath: $0).lastPathComponent == name }
+                let resolvedPath = (cands.count == 1) ? cands[0] : (pending.paths[name] ?? "")
+                guard !resolvedPath.isEmpty else {
+                    notRemembered.append("\(name) (full path unresolved)")
+                    continue
+                }
+                let addRes = approvalsStore.add(path: resolvedPath, source: "task \(trimmedTaskId)")
+                if addRes.ok, let saved = addRes.canonicalPath {
+                    remembered.append(saved)
+                } else {
+                    notRemembered.append(addRes.message)
+                }
+            }
+        }
+
+        let by = (params.source?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? params.source!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "cli"
+        let auditEntry = ConfirmationAuditEntry(
+            title: pending.title,
+            choice: choice,
+            button: button,
+            by: by,
+            paths: pending.names.compactMap { name in
+                let p = pending.paths[name] ?? ""
+                return p.isEmpty ? nil : p
+            },
+            remembered: remembered,
+            notRemembered: notRemembered,
+            at: Date()
+        )
+
+        if var updatedCtx = activeTasks[trimmedTaskId], !updatedCtx.task.phase.isTerminal {
+            updatedCtx.pendingConfirmation = nil
+            updatedCtx.attentionSince = nil
+            updatedCtx.confirmations.append(auditEntry)
+            activeTasks[trimmedTaskId] = updatedCtx
+        }
+
+        let encodedEntry = try? JSONValue.encodeToValue(auditEntry)
+        let evPayload: JSONValue = .object([
+            "type": .string("confirmation_answered"),
+            "choice": .string(choice),
+            "button": .string(button),
+            "title": .string(pending.title),
+            "entry": encodedEntry ?? .null,
+        ])
+        let evId = try? await store.appendTaskEvent(TaskEventRecord(
+            taskId: trimmedTaskId,
+            eventType: "confirmation.answered",
+            message: "Answered confirmation '\(pending.title)' with '\(choice)' (\(button))",
+            payload: evPayload
+        ))
+        emitEvent(CDPEvent(
+            event: "task.progress",
+            taskId: trimmedTaskId,
+            payload: Self.attachEventId(evPayload, eventId: evId)
+        ))
+
+        if var currentCtx = activeTasks[trimmedTaskId], !currentCtx.task.phase.isTerminal {
+            await transitionTask(trimmedTaskId, to: .running, message: "Confirmation answered (\(choice)); resuming")
+            try? await scheduler.markSlotStatus(
+                accountAlias: currentCtx.task.accountAlias,
+                convId: convId,
+                status: .busy
+            )
+            currentCtx.task.updatedAt = Date()
+        }
+
+        let rememberedHint = remembered.isEmpty ? "" : " Trusted folders added: \(remembered.joined(separator: ", "))."
+        return TaskRespondResult(
+            taskId: trimmedTaskId,
+            choice: choice,
+            button: button,
+            title: pending.title,
+            answered: true,
+            remembered: remembered,
+            notRemembered: notRemembered,
+            message: "Submitted '\(choice)' (\(button)) for \"\(pending.title)\".\(rememberedHint)"
+        )
+    }
+
+    public func listApprovals() -> ApprovalsListResult {
+        ApprovalsListResult(filePath: approvalsStore.fileURL.path, folders: approvalsStore.load())
+    }
+
+    public func addApproval(path: String, source: String? = nil) -> ApprovalAddResult {
+        let src = source?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "cli"
+        let res = approvalsStore.add(path: path, source: src.isEmpty ? "cli" : src)
+        return ApprovalAddResult(ok: res.ok, path: res.canonicalPath, message: res.message, folders: res.folders)
+    }
+
+    public func revokeApproval(path: String) -> ApprovalRevokeResult {
+        let res = approvalsStore.revoke(path: path)
+        return ApprovalRevokeResult(revoked: res.revoked, path: res.canonicalPath, folders: res.folders)
+    }
+
+    private func collectNewlyConnectedFolders(before: [String], expectNames: [String]) async -> [String] {
+        let seen = Set(before.map { CastorPaths.canonicalPath($0) })
+        let deadline = Date().addingTimeInterval(max(0.05, config.connectedFoldersSettleSec))
+        let pollNs = UInt64(max(0.05, config.connectedFoldersPollSec) * 1_000_000_000)
+        while true {
+            let current = await ax.systemState().connectedFolders.map { CastorPaths.canonicalPath($0) }
+            let added = current.filter { !seen.contains($0) }
+            let addedNames = Set(added.map { URL(fileURLWithPath: $0).lastPathComponent })
+            if expectNames.allSatisfy({ addedNames.contains($0) }) || Date() >= deadline {
+                return added
+            }
+            try? await Task.sleep(nanoseconds: pollNs)
+        }
+    }
+
     public func get(_ params: TaskGetParams) async throws -> TaskDetailResult {
         guard let task = try await loadActiveOrStoredTask(params.taskId) else {
             throw CastorError(code: .notFound, message: "Task not found: \(params.taskId)")
@@ -873,7 +1181,29 @@ public actor TaskSupervisor {
         } else {
             receipt = nil
         }
-        return TaskDetailResult(task: task, resultText: resultText, receipt: receipt, events: events)
+        let pendingConfirmation = activeTasks[task.taskId]?.pendingConfirmation
+        let confirmations: [ConfirmationAuditEntry]
+        if let activeAudits = activeTasks[task.taskId]?.confirmations, !activeAudits.isEmpty {
+            confirmations = activeAudits
+        } else {
+            confirmations = events.compactMap { ev in
+                guard ev.eventType == "confirmation.auto_allowed" || ev.eventType == "confirmation.answered",
+                      let entryVal = ev.payload?["entry"],
+                      entryVal != .null,
+                      let decoded = try? entryVal.decode(ConfirmationAuditEntry.self) else {
+                    return nil
+                }
+                return decoded
+            }
+        }
+        return TaskDetailResult(
+            task: task,
+            resultText: resultText,
+            receipt: receipt,
+            events: events,
+            pendingConfirmation: pendingConfirmation,
+            confirmations: confirmations
+        )
     }
 
     public func list(_ params: TaskListParams) async throws -> TaskListResult {
@@ -1021,6 +1351,7 @@ public actor TaskSupervisor {
             if action.toolAllowed != nil || action.backupSkipped {
                 // Reset attention timer whenever progress is made
                 latestCtx.attentionSince = Date()
+                latestCtx.pendingConfirmation = nil
                 activeTasks[taskId] = latestCtx
 
                 var details: [String: JSONValue] = [
@@ -1059,7 +1390,134 @@ public actor TaskSupervisor {
                 }
             }
 
-            // Still unresolved: check threshold
+            if let card = action.confirmation, !card.buttons.isEmpty {
+                let (allowBtn, _) = FolderApprovalsStore.confirmationButtons(from: card.buttons)
+                var resolvedPaths: [String: String] = [:]
+
+                if card.kind == "folder_access", let allowBtn, !card.names.isEmpty {
+                    let connectedBefore = await ax.systemState().connectedFolders
+                    resolvedPaths = FolderApprovalsStore.resolveFolderNames(card.names, connectedFolders: connectedBefore)
+                    let rules = approvalsStore.load()
+                    let allApproved = !resolvedPaths.isEmpty &&
+                        resolvedPaths.values.allSatisfy { !$0.isEmpty && FolderApprovalsStore.isApproved($0, rules: rules) }
+
+                    if allApproved {
+                        let autoAnswered = try await ax.answerConfirmation(
+                            convId: convId,
+                            expectTitle: card.title,
+                            buttonLabel: allowBtn
+                        )
+                        if autoAnswered, var afterAutoCtx = activeTasks[taskId], !afterAutoCtx.task.phase.isTerminal {
+                            let connectedAfter = await ax.systemState().connectedFolders
+                            let beforeSet = Set(connectedBefore.map { CastorPaths.canonicalPath($0) })
+                            let unexpected = connectedAfter
+                                .map { CastorPaths.canonicalPath($0) }
+                                .filter { !beforeSet.contains($0) && !FolderApprovalsStore.isApproved($0, rules: rules) }
+                            let entry = ConfirmationAuditEntry(
+                                title: card.title,
+                                choice: "auto",
+                                button: allowBtn,
+                                by: "approvals",
+                                paths: Array(resolvedPaths.values),
+                                unexpectedNewFolders: unexpected,
+                                at: Date()
+                            )
+                            afterAutoCtx.pendingConfirmation = nil
+                            afterAutoCtx.attentionSince = nil
+                            afterAutoCtx.confirmations.append(entry)
+                            activeTasks[taskId] = afterAutoCtx
+
+                            let encodedEntry = try? JSONValue.encodeToValue(entry)
+                            let evPayload: JSONValue = .object([
+                                "type": .string("confirmation_auto_allowed"),
+                                "title": .string(card.title),
+                                "paths": .array(resolvedPaths.values.map { .string($0) }),
+                                "entry": encodedEntry ?? .null,
+                            ])
+                            let autoEvId = try? await store.appendTaskEvent(TaskEventRecord(
+                                taskId: taskId,
+                                eventType: "confirmation.auto_allowed",
+                                message: "Auto-allowed trusted folder access: \(resolvedPaths.values.joined(separator: ", "))",
+                                payload: evPayload
+                            ))
+                            emitEvent(CDPEvent(
+                                event: "task.progress",
+                                taskId: taskId,
+                                payload: Self.attachEventId(evPayload, eventId: autoEvId)
+                            ))
+
+                            await transitionTask(taskId, to: .running, message: "Trusted folder access auto-allowed; resuming")
+                            try? await scheduler.markSlotStatus(
+                                accountAlias: afterAutoCtx.task.accountAlias,
+                                convId: convId,
+                                status: .busy
+                            )
+                            return
+                        }
+                    }
+                }
+
+                // Relay confirmation card to Console, CLI, and MCP hosts (30 min confirmWaitSec window).
+                if let existingPending = latestCtx.pendingConfirmation, existingPending.title == card.title {
+                    if Date().timeIntervalSince(existingPending.askedAt) >= config.confirmWaitSec {
+                        var expiredCtx = latestCtx
+                        expiredCtx.pendingConfirmation = nil
+                        activeTasks[taskId] = expiredCtx
+                        let err = CastorError(
+                            code: .convUnhealthy,
+                            message: "Conversation \(convId) waited \(Int(config.confirmWaitSec))s without response for confirmation: \"\(existingPending.title)\"",
+                            retryable: false
+                        )
+                        await transitionTask(taskId, to: .failed, error: err, message: err.message, releaseSlot: false)
+                        try? await scheduler.markSlotStatus(
+                            accountAlias: latestCtx.task.accountAlias,
+                            convId: convId,
+                            status: .needsAttention
+                        )
+                    }
+                    return
+                }
+
+                var relayedCtx = latestCtx
+                relayedCtx.confirmationSeq += 1
+                let pending = PendingConfirmation(
+                    id: "q\(relayedCtx.confirmationSeq)",
+                    kind: card.kind,
+                    title: card.title,
+                    body: card.body,
+                    names: card.names,
+                    paths: resolvedPaths,
+                    buttons: card.buttons,
+                    options: FolderApprovalsStore.confirmationOptions(for: card),
+                    askedAt: Date()
+                )
+                relayedCtx.pendingConfirmation = pending
+                relayedCtx.attentionSince = Date()
+                activeTasks[taskId] = relayedCtx
+
+                let encodedPending = try? JSONValue.encodeToValue(pending)
+                let reqPayload: JSONValue = .object([
+                    "type": .string("blocked"),
+                    "needs_attention": .bool(true),
+                    "confirmation_id": .string(pending.id),
+                    "message": .string("Gemini confirmation required: \(pending.title) (options: \(pending.options.joined(separator: ", ")))"),
+                    "pending_confirmation": encodedPending ?? .null,
+                ])
+                let reqEvId = try? await store.appendTaskEvent(TaskEventRecord(
+                    taskId: taskId,
+                    eventType: "confirmation.requested",
+                    message: "Confirmation required [\(pending.id)]: \(pending.title)",
+                    payload: reqPayload
+                ))
+                emitEvent(CDPEvent(
+                    event: "task.progress",
+                    taskId: taskId,
+                    payload: Self.attachEventId(reqPayload, eventId: reqEvId)
+                ))
+                return
+            }
+
+            // Still unresolved (no parsed confirmation card): check attention threshold
             if action.stillNeedsAttention,
                let since = latestCtx.attentionSince,
                Date().timeIntervalSince(since) >= config.attentionTimeoutSec {
@@ -1077,7 +1535,18 @@ public actor TaskSupervisor {
             }
         } catch {
             guard let latestCtx = activeTasks[taskId], !latestCtx.task.phase.isTerminal else { return }
-            if let since = latestCtx.attentionSince,
+            if let pending = latestCtx.pendingConfirmation,
+               Date().timeIntervalSince(pending.askedAt) >= config.confirmWaitSec {
+                let err = CastorError(
+                    code: .convUnhealthy,
+                    message: "Conversation \(convId) timed out waiting for confirmation \"\(pending.title)\": \(error.localizedDescription)",
+                    retryable: false
+                )
+                await transitionTask(taskId, to: .failed, error: err, message: err.message, releaseSlot: false)
+                return
+            }
+            if latestCtx.pendingConfirmation == nil,
+               let since = latestCtx.attentionSince,
                Date().timeIntervalSince(since) >= config.attentionTimeoutSec {
                 let err = CastorError(
                     code: .convUnhealthy,
@@ -1094,6 +1563,7 @@ public actor TaskSupervisor {
         ctx.missingSidebarTicks = 0
         ctx.idleSince = nil
         ctx.attentionSince = nil
+        ctx.pendingConfirmation = nil
         activeTasks[taskId] = ctx
 
         if ctx.task.phase == .needsAttention || ctx.task.phase == .verifying {
@@ -1110,6 +1580,7 @@ public actor TaskSupervisor {
         guard var ctx = activeTasks[taskId], !ctx.task.phase.isTerminal else { return }
         ctx.missingSidebarTicks = 0
         ctx.attentionSince = nil
+        ctx.pendingConfirmation = nil
         if ctx.idleSince == nil {
             ctx.idleSince = now
         }
@@ -1743,6 +2214,24 @@ public actor TaskSupervisor {
             if let ctx = activeTasks.removeValue(forKey: taskId) {
                 ctx.watcher.stop()
             }
+            if nextPhase == .done {
+                accountCooldowns.removeValue(forKey: task.accountAlias)
+            } else if nextPhase == .failed || nextPhase == .blocked {
+                let errText = [error?.message, summary, message].compactMap { $0 }.joined(separator: " ")
+                if let cooldownReason = Self.detectQuotaCooldownReason(in: errText) {
+                    let until = now.addingTimeInterval(1800)
+                    accountCooldowns[task.accountAlias] = (until: until, reason: cooldownReason)
+                    emitEvent(CDPEvent(
+                        event: "account.cooldown",
+                        taskId: taskId,
+                        payload: .object([
+                            "account_alias": .string(task.accountAlias),
+                            "reason": .string(cooldownReason),
+                            "until": .string(ISO8601DateFormatter().string(from: until)),
+                        ])
+                    ))
+                }
+            }
             if releaseSlot, let convId = task.convId {
                 await finalizeSlotAfterTask(
                     task: task,
@@ -1751,6 +2240,692 @@ public actor TaskSupervisor {
                     now: now
                 )
             }
+            await processAccountSwitchDrainIfReady()
+        }
+    }
+
+    // MARK: - Multi-Account Management, Adaptive Routing & Safe Drain Barrier
+
+    public static func detectQuotaCooldownReason(in text: String) -> String? {
+        let low = text.lowercased()
+        let needles = [
+            "usage limit reached",
+            "limit reached",
+            "已达到上限",
+            "用量限额",
+            "rate limit",
+            "too many requests",
+        ]
+        guard needles.contains(where: { low.contains($0) }) else {
+            return nil
+        }
+        return "Gemini usage/rate limit reached"
+    }
+
+    public func currentPendingAccountSwitch() -> PendingAccountSwitch? {
+        pendingAccountSwitch
+    }
+
+    public func listAccounts(syncLabels: Bool = false) async -> AccountsListResult {
+        pruneExpiredCooldowns()
+        let sys = await ax.systemState()
+        let allFolders = await ax.allAccountConnectedFolders()
+        var cfg = accountsStore.load()
+        var aliases = collectKnownAliases(sys: sys, allFolders: allFolders, config: cfg)
+        let activeAlias = sys.activeUserAlias
+
+        let missingAnyLabel = aliases.contains { alias in
+            let existing = cfg.menuMappings.first(where: { $0.alias == alias })?.displayLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return existing?.isEmpty != false
+        }
+        let hasRunningTasks = activeTasks.values.contains { !$0.task.phase.isTerminal }
+        let shouldSyncLabels = syncLabels || (
+            !hasAutoSyncedAccountLabels &&
+            !aliases.isEmpty &&
+            missingAnyLabel &&
+            sys.tccTrusted &&
+            sys.geminiRunning &&
+            !sys.screenLocked &&
+            !sys.displayAsleep &&
+            !hasRunningTasks
+        )
+
+        if shouldSyncLabels {
+            hasAutoSyncedAccountLabels = true
+            if let entries = try? await ax.inspectAccountMenu(), !entries.isEmpty {
+                reconcileDiscoveredMenuEntries(entries, activeAlias: activeAlias, knownAliases: aliases)
+                cfg = accountsStore.load()
+                aliases = collectKnownAliases(sys: sys, allFolders: allFolders, config: cfg)
+            }
+        }
+
+        cfg = syncAccountAvatars(aliases: aliases, activeAlias: activeAlias, currentConfig: cfg)
+
+        let detectedLabels = AccountsConfigStore.detectedLabels(from: cfg.menuMappings)
+        let busyCounts = activeTaskCountsByAccount()
+        let slots = (try? await store.listSlots(accountAlias: nil)) ?? []
+
+        let items: [AccountInfo] = aliases.map { alias in
+            let isActive = (alias == activeAlias)
+            let folders = allFolders[alias] ?? (isActive ? sys.connectedFolders : [])
+            let busy = busyCounts[alias] ?? 0
+            let idleSlots = slots.filter { $0.accountAlias == alias && $0.status == .idle }.count
+            let cd = accountCooldowns[alias]
+            let status: String
+            if cd != nil {
+                status = "cooldown"
+            } else if busy > 0 {
+                status = "busy"
+            } else if isActive {
+                status = "active"
+            } else {
+                status = "ready"
+            }
+            let mapped = cfg.menuMappings.contains(where: { $0.alias == alias && !$0.labelFingerprint.isEmpty })
+            let rawCustom = cfg.nicknames[alias]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let customNickname = (rawCustom?.isEmpty == false) ? rawCustom : nil
+            let rawAvatarPath = cfg.avatars[alias]?.filePath
+            let validAvatarPath = rawAvatarPath.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+            return AccountInfo(
+                alias: alias,
+                nickname: AccountsConfigStore.displayName(
+                    forAlias: alias,
+                    nicknames: cfg.nicknames,
+                    detectedLabels: detectedLabels
+                ),
+                email: detectedLabels[alias],
+                customNickname: customNickname,
+                isActive: isActive,
+                status: status,
+                cooldownUntil: cd?.until,
+                cooldownReason: cd?.reason,
+                authorizedFolders: folders,
+                activeTaskCount: busy,
+                idleSlotCount: idleSlots,
+                menuMapped: mapped,
+                avatarPath: validAvatarPath
+            )
+        }
+
+        return AccountsListResult(
+            activeAlias: activeAlias,
+            accounts: items,
+            routes: cfg.routes,
+            autoRouteSwitchEnabled: cfg.autoRouteSwitchEnabled,
+            adaptiveFailoverEnabled: cfg.adaptiveFailoverEnabled,
+            minSwitchCooldownSec: cfg.minSwitchCooldownSec,
+            pendingSwitch: pendingAccountSwitch,
+            configFilePath: accountsStore.fileURL.path
+        )
+    }
+
+    public func switchAccount(_ params: AccountSwitchParams) async throws -> AccountSwitchResult {
+        let query = params.account.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            throw CastorError(code: .invalidArgs, message: "account must not be empty")
+        }
+        let sys = await ax.systemState()
+        try validateSystemReady(sys)
+
+        let allFolders = await ax.allAccountConnectedFolders()
+        let cfg = accountsStore.load()
+        let detectedLabels = AccountsConfigStore.detectedLabels(from: cfg.menuMappings)
+        let aliases = collectKnownAliases(sys: sys, allFolders: allFolders, config: cfg)
+        guard let targetAlias = AccountsConfigStore.resolveAlias(
+            query: query,
+            knownAliases: aliases,
+            nicknames: cfg.nicknames,
+            detectedLabels: detectedLabels
+        ) else {
+            let available = aliases.map {
+                "\(AccountsConfigStore.displayName(forAlias: $0, nicknames: cfg.nicknames, detectedLabels: detectedLabels)) (\($0))"
+            }.joined(separator: ", ")
+            throw CastorError(
+                code: .invalidArgs,
+                message: "Unknown account '\(query)'. Known accounts: \(available.isEmpty ? "none" : available)"
+            )
+        }
+
+        let targetNick = AccountsConfigStore.displayName(
+            forAlias: targetAlias,
+            nicknames: cfg.nicknames,
+            detectedLabels: detectedLabels
+        )
+        let currentActive = sys.activeUserAlias ?? "default"
+        if targetAlias == currentActive {
+            pendingAccountSwitch = nil
+            return AccountSwitchResult(
+                switched: false,
+                queued: false,
+                fromAlias: currentActive,
+                targetAlias: targetAlias,
+                targetNickname: targetNick,
+                message: "Already on \(targetNick) (\(targetAlias))",
+                pendingSwitch: nil
+            )
+        }
+
+        let busyOnCurrent = activeTaskCount(for: currentActive)
+        let waitForIdle = params.waitForIdle ?? true
+        if busyOnCurrent > 0 && waitForIdle {
+            let pending = PendingAccountSwitch(
+                fromAlias: currentActive,
+                targetAlias: targetAlias,
+                queuedAt: Date(),
+                reason: params.reason ?? "Waiting for \(AccountsConfigStore.displayName(forAlias: currentActive, nicknames: cfg.nicknames)) active task(s) to finish"
+            )
+            pendingAccountSwitch = pending
+            if let payload = try? JSONValue.encodeToValue(pending) {
+                emitEvent(CDPEvent(event: "account.switch_queued", taskId: nil, payload: payload))
+            }
+            return AccountSwitchResult(
+                switched: false,
+                queued: true,
+                fromAlias: currentActive,
+                targetAlias: targetAlias,
+                targetNickname: targetNick,
+                message: "Queued safe account switch to \(targetNick) (\(targetAlias)) after \(busyOnCurrent) active task(s) drain",
+                pendingSwitch: pending
+            )
+        }
+
+        try await performSafeAccountSwitch(
+            from: currentActive,
+            to: targetAlias,
+            reason: params.reason ?? "Explicit account switch"
+        )
+        return AccountSwitchResult(
+            switched: true,
+            queued: false,
+            fromAlias: currentActive,
+            targetAlias: targetAlias,
+            targetNickname: targetNick,
+            message: "Switched Gemini.app to \(targetNick) (\(targetAlias))",
+            pendingSwitch: nil
+        )
+    }
+
+    public func cancelPendingAccountSwitch() async -> AccountsListResult {
+        pendingAccountSwitch = nil
+        emitEvent(CDPEvent(event: "account.switch_cancelled", taskId: nil, payload: .object([:])))
+        return await listAccounts()
+    }
+
+    public func setAccountNickname(_ params: AccountNicknameParams) async throws -> AccountsListResult {
+        _ = try accountsStore.setNickname(alias: params.alias, nickname: params.nickname)
+        return await listAccounts()
+    }
+
+    public func setAccountPolicy(_ params: AccountPolicyParams) async throws -> AccountsListResult {
+        _ = try accountsStore.setPolicy(
+            autoRoute: params.autoRouteSwitchEnabled,
+            adaptiveFailover: params.adaptiveFailoverEnabled,
+            minCooldownSec: params.minSwitchCooldownSec
+        )
+        return await listAccounts()
+    }
+
+    public func addAccountRoute(_ params: AccountRouteAddParams) async throws -> AccountsListResult {
+        let sys = await ax.systemState()
+        let allFolders = await ax.allAccountConnectedFolders()
+        let cfg = accountsStore.load()
+        let detectedLabels = AccountsConfigStore.detectedLabels(from: cfg.menuMappings)
+        let aliases = collectKnownAliases(sys: sys, allFolders: allFolders, config: cfg)
+        let resolvedAlias = AccountsConfigStore.resolveAlias(
+            query: params.accountAlias,
+            knownAliases: aliases,
+            nicknames: cfg.nicknames,
+            detectedLabels: detectedLabels
+        ) ?? params.accountAlias.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try accountsStore.addRoute(pattern: params.pattern, accountAlias: resolvedAlias)
+        return await listAccounts()
+    }
+
+    public func updateAccountRoute(_ params: AccountRouteUpdateParams) async throws -> AccountsListResult {
+        let res = try accountsStore.updateRoute(id: params.id, accountAlias: params.accountAlias)
+        if !res.updated {
+            throw CastorError(code: .notFound, message: "Account route not found: \(params.id)")
+        }
+        return await listAccounts()
+    }
+
+    public func removeAccountRoute(_ params: AccountRouteRemoveParams) async throws -> AccountsListResult {
+        let res = try accountsStore.removeRoute(id: params.id)
+        if !res.removed {
+            throw CastorError(code: .notFound, message: "Account route not found: \(params.id)")
+        }
+        return await listAccounts()
+    }
+
+    private func collectKnownAliases(
+        sys: AXSystemState,
+        allFolders: [String: [String]],
+        config: AccountsConfig
+    ) -> [String] {
+        var aliases: [String] = []
+        func appendUnique(_ raw: String?) {
+            guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return }
+            if !aliases.contains(t) { aliases.append(t) }
+        }
+        for a in sys.storedUserAliases { appendUnique(a) }
+        for a in allFolders.keys.sorted() { appendUnique(a) }
+        appendUnique(sys.activeUserAlias)
+        for m in config.menuMappings { appendUnique(m.alias) }
+        return aliases
+    }
+
+    private func pruneExpiredCooldowns(now: Date = Date()) {
+        accountCooldowns = accountCooldowns.filter { $0.value.until > now }
+    }
+
+    private func activeTaskCount(for alias: String) -> Int {
+        activeTasks.values.filter { $0.task.accountAlias == alias && !$0.task.phase.isTerminal }.count
+    }
+
+    private func activeTaskCountsByAccount() -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for ctx in activeTasks.values where !ctx.task.phase.isTerminal {
+            counts[ctx.task.accountAlias, default: 0] += 1
+        }
+        return counts
+    }
+
+    private func resolveAccountAndMount(
+        rawDir: String,
+        projectDir: String,
+        explicitAccount: String?,
+        sys: AXSystemState,
+        currentActive: String
+    ) async throws -> (alias: String, mountDir: String, reason: String?) {
+        pruneExpiredCooldowns()
+        let cfg = accountsStore.load()
+
+        if explicitAccount == nil {
+            let matchedRule = AccountsConfigStore.matchRoute(forDir: projectDir, routes: cfg.routes)
+            if matchedRule == nil && accountCooldowns[currentActive] == nil {
+                // Fast single-account / current-account path: preserves exact resolveMount behavior
+                let mount = try await ax.resolveMount(targetDir: rawDir)
+                if mount.folderMode != "unconnected", let rawMount = mount.mountDir {
+                    let resolvedAlias = mount.activeUserAlias ?? currentActive
+                    return (resolvedAlias, CastorPaths.canonicalPath(rawMount), nil)
+                }
+            }
+        }
+
+        let allFolders = await ax.allAccountConnectedFolders()
+        let aliases = collectKnownAliases(sys: sys, allFolders: allFolders, config: cfg)
+        let candidateAliases = aliases.isEmpty ? [currentActive] : aliases
+
+        func bestMount(for alias: String) -> String? {
+            var roots = allFolders[alias] ?? []
+            if alias == currentActive {
+                roots.append(contentsOf: sys.connectedFolders)
+            }
+            var best: String? = nil
+            for raw in roots {
+                let canon = CastorPaths.canonicalPath(raw)
+                guard !["/", "/Users", "/Volumes", "/tmp", "/private/tmp"].contains(canon),
+                      canon.hasPrefix("/") else { continue }
+                let prefix = canon.hasSuffix("/") ? canon : (canon + "/")
+                guard projectDir == canon || projectDir.hasPrefix(prefix) else { continue }
+                if best == nil || canon.count > best!.count {
+                    best = canon
+                }
+            }
+            return best
+        }
+
+        if let explicitAccount {
+            let detectedLabels = AccountsConfigStore.detectedLabels(from: cfg.menuMappings)
+            guard let targetAlias = AccountsConfigStore.resolveAlias(
+                query: explicitAccount,
+                knownAliases: candidateAliases,
+                nicknames: cfg.nicknames,
+                detectedLabels: detectedLabels
+            ) else {
+                let available = candidateAliases.map {
+                    "\(AccountsConfigStore.displayName(forAlias: $0, nicknames: cfg.nicknames, detectedLabels: detectedLabels)) (\($0))"
+                }.joined(separator: ", ")
+                throw CastorError(
+                    code: .invalidArgs,
+                    message: "Unknown account '\(explicitAccount)'. Available: \(available)"
+                )
+            }
+            if let m = bestMount(for: targetAlias) {
+                return (targetAlias, m, "Requested account \(explicitAccount)")
+            }
+            if targetAlias == currentActive {
+                let direct = try await ax.resolveMount(targetDir: rawDir)
+                if direct.folderMode != "unconnected", let rm = direct.mountDir {
+                    return (targetAlias, CastorPaths.canonicalPath(rm), "Requested account \(explicitAccount)")
+                }
+            }
+            let nick = AccountsConfigStore.displayName(forAlias: targetAlias, nicknames: cfg.nicknames)
+            throw CastorError(
+                code: .unmountedDir,
+                message: "Directory is not mounted under Gemini account '\(nick)' (\(targetAlias)): \(rawDir)",
+                remediation: "Switch to '\(nick)' in Gemini.app and connect \(rawDir) first"
+            )
+        }
+
+        func firstHealthyFallbackMount(excluding: String?) -> (alias: String, mountDir: String)? {
+            for alias in candidateAliases where alias != excluding && accountCooldowns[alias] == nil {
+                if let m = bestMount(for: alias) {
+                    return (alias, m)
+                }
+            }
+            return nil
+        }
+
+        // 1. Check route rule
+        if let rule = AccountsConfigStore.matchRoute(forDir: projectDir, routes: cfg.routes) {
+            if let routedMount = bestMount(for: rule.accountAlias) {
+                if accountCooldowns[rule.accountAlias] != nil && cfg.adaptiveFailoverEnabled,
+                   let fallback = firstHealthyFallbackMount(excluding: rule.accountAlias) {
+                    guard fallback.alias == currentActive || cfg.autoRouteSwitchEnabled else {
+                        return (rule.accountAlias, routedMount, "Matched route \(rule.pattern)")
+                    }
+                    return (fallback.alias, fallback.mountDir, "Adaptive failover from cooldown account \(rule.accountAlias)")
+                }
+                if rule.accountAlias != currentActive && !cfg.autoRouteSwitchEnabled {
+                    let nick = AccountsConfigStore.displayName(forAlias: rule.accountAlias, nicknames: cfg.nicknames)
+                    throw CastorError(
+                        code: .unmountedDir,
+                        message: "Directory \(rawDir) is routed to '\(nick)' (\(rule.accountAlias)), and auto account switching is disabled",
+                        remediation: "Enable Auto-Route Switching in Accounts & Routing or switch manually via `castor account switch \(rule.accountAlias)`"
+                    )
+                }
+                return (rule.accountAlias, routedMount, "Matched route \(rule.pattern)")
+            }
+        }
+
+        // 2. Check current active account + cooldown failover
+        if let currentMount = bestMount(for: currentActive) {
+            if accountCooldowns[currentActive] != nil && cfg.adaptiveFailoverEnabled,
+               cfg.autoRouteSwitchEnabled,
+               let fallback = firstHealthyFallbackMount(excluding: currentActive) {
+                return (fallback.alias, fallback.mountDir, "Adaptive failover from cooldown account \(currentActive)")
+            }
+            return (currentActive, currentMount, nil)
+        }
+
+        // 3. Scan other signed-in accounts that have connected this directory
+        if let healthyOther = firstHealthyFallbackMount(excluding: currentActive) {
+            guard cfg.autoRouteSwitchEnabled else {
+                let nick = AccountsConfigStore.displayName(forAlias: healthyOther.alias, nicknames: cfg.nicknames)
+                throw CastorError(
+                    code: .unmountedDir,
+                    message: "Directory \(rawDir) is only connected in '\(nick)' (\(healthyOther.alias)), and auto account switching is disabled",
+                    remediation: "Enable Auto-Route Switching in Settings → Accounts & Routing or switch to \(healthyOther.alias)"
+                )
+            }
+            return (healthyOther.alias, healthyOther.mountDir, "Auto-routed to account owning \(healthyOther.mountDir)")
+        }
+
+        // Even if in cooldown, surface any other mounted account rather than dropping silently
+        for alias in candidateAliases where alias != currentActive {
+            if let m = bestMount(for: alias), cfg.autoRouteSwitchEnabled {
+                return (alias, m, "Auto-routed to account owning \(m)")
+            }
+        }
+
+        throw CastorError(
+            code: .unmountedDir,
+            message: "Directory is not mounted in Gemini.app: \(rawDir)",
+            remediation: "Connect this folder or an ancestor folder in Gemini.app first"
+        )
+    }
+
+    private func performSafeAccountSwitch(from fromAlias: String, to targetAlias: String, reason: String) async throws {
+        let cfg = accountsStore.load()
+        let mapping = cfg.menuMappings.first(where: { $0.alias == targetAlias })
+        let res = try await ax.switchAccount(
+            targetAlias: targetAlias,
+            preferredFingerprint: mapping?.labelFingerprint,
+            preferredIndex: mapping?.menuIndex
+        )
+        let switchAt = Date()
+        lastAccountSwitchAt = switchAt
+        var postSwitchAliases: [String] = [fromAlias, targetAlias]
+        let resolvedActive = res.activeAlias ?? targetAlias
+        if !res.discoveredEntries.isEmpty {
+            let aliasesAfter = (res.activeAlias.map { [$0] } ?? []) + [fromAlias, targetAlias]
+            let sysAfter = await ax.systemState()
+            let knownAliases = collectKnownAliases(
+                sys: sysAfter,
+                allFolders: await ax.allAccountConnectedFolders(),
+                config: accountsStore.load()
+            )
+            let mergedAliases = (knownAliases + aliasesAfter).reduce(into: [String]()) { acc, a in
+                if !a.isEmpty, !acc.contains(a) { acc.append(a) }
+            }
+            postSwitchAliases = mergedAliases
+            reconcileDiscoveredMenuEntries(
+                res.discoveredEntries,
+                activeAlias: resolvedActive,
+                knownAliases: mergedAliases
+            )
+        }
+        _ = syncAccountAvatars(
+            aliases: postSwitchAliases,
+            activeAlias: resolvedActive,
+            justSwitchedAlias: resolvedActive,
+            switchTimestamp: switchAt
+        )
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            await self?.refreshAvatarsAfterSwitch(
+                aliases: postSwitchAliases,
+                activeAlias: resolvedActive,
+                switchAt: switchAt
+            )
+        }
+        if pendingAccountSwitch?.targetAlias == targetAlias {
+            pendingAccountSwitch = nil
+        }
+        emitEvent(CDPEvent(
+            event: "account.switched",
+            taskId: nil,
+            payload: .object([
+                "from_alias": .string(fromAlias),
+                "target_alias": .string(res.activeAlias ?? targetAlias),
+                "reason": .string(reason),
+            ])
+        ))
+    }
+
+    private func refreshAvatarsAfterSwitch(
+        aliases: [String],
+        activeAlias: String,
+        switchAt: Date
+    ) {
+        let cur = accountsStore.load()
+        let updated = syncAccountAvatars(
+            aliases: aliases,
+            activeAlias: activeAlias,
+            justSwitchedAlias: activeAlias,
+            switchTimestamp: switchAt,
+            currentConfig: cur
+        )
+        if updated != cur {
+            emitEvent(CDPEvent(event: "account.avatars_updated", taskId: nil, payload: .object([:])))
+        }
+    }
+
+    @discardableResult
+    private func syncAccountAvatars(
+        aliases: [String],
+        activeAlias: String?,
+        justSwitchedAlias: String? = nil,
+        switchTimestamp: Date? = nil,
+        currentConfig: AccountsConfig? = nil
+    ) -> AccountsConfig {
+        let cfg = currentConfig ?? accountsStore.load()
+        guard !aliases.isEmpty else { return cfg }
+        let cached = GeminiAvatarCache.readCachedAvatars()
+        guard !cached.isEmpty else { return cfg }
+        let authMtimes = GeminiAvatarCache.authFileMtimes(for: aliases)
+        let avatarsDir = accountsStore.fileURL.deletingLastPathComponent().appendingPathComponent("avatars", isDirectory: true)
+        let resolved = GeminiAvatarCache.correlateAndPersist(
+            knownAliases: aliases,
+            activeAlias: activeAlias,
+            justSwitchedAlias: justSwitchedAlias,
+            switchTimestamp: switchTimestamp,
+            authMtimes: authMtimes,
+            cachedEntries: cached,
+            existing: cfg.avatars,
+            avatarsDir: avatarsDir
+        )
+        guard resolved != cfg.avatars else { return cfg }
+        var latest = accountsStore.load()
+        for (_, rec) in resolved where latest.avatars[rec.alias] != rec {
+            if let saved = try? accountsStore.upsertAvatar(
+                alias: rec.alias,
+                filePath: rec.filePath,
+                sourceURL: rec.sourceURL,
+                now: rec.updatedAt
+            ) {
+                latest = saved
+            }
+        }
+        return latest
+    }
+
+    private func reconcileDiscoveredMenuEntries(
+        _ rawEntries: [AXAccountMenuEntry],
+        activeAlias: String?,
+        knownAliases: [String]
+    ) {
+        let entries = rawEntries.filter { !$0.fingerprint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        guard !entries.isEmpty else { return }
+
+        var mappedFingerprints = Set<String>()
+        var mappedAliases = Set<String>()
+
+        if let active = activeAlias?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !active.isEmpty,
+           let activeEntry = entries.first(where: { $0.isActiveInMenu })
+            ?? (entries.count == 1 ? entries.first : nil) {
+            _ = try? accountsStore.upsertMenuMapping(
+                alias: active,
+                labelFingerprint: activeEntry.fingerprint,
+                menuIndex: activeEntry.index,
+                displayLabel: activeEntry.label
+            )
+            mappedAliases.insert(active)
+            mappedFingerprints.insert(activeEntry.fingerprint)
+        }
+
+        // Preserve any already-mapped fingerprint/alias pairs whose label matches and aren't conflicting
+        let currentCfg = accountsStore.load()
+        for entry in entries where !mappedFingerprints.contains(entry.fingerprint) {
+            if let existing = currentCfg.menuMappings.first(where: {
+                $0.labelFingerprint == entry.fingerprint && !mappedAliases.contains($0.alias)
+            }) {
+                _ = try? accountsStore.upsertMenuMapping(
+                    alias: existing.alias,
+                    labelFingerprint: entry.fingerprint,
+                    menuIndex: entry.index,
+                    displayLabel: entry.label
+                )
+                mappedAliases.insert(existing.alias)
+                mappedFingerprints.insert(entry.fingerprint)
+            }
+        }
+
+        let remainingAliases = knownAliases.filter { !mappedAliases.contains($0) }
+        let remainingEntries = entries.filter { !mappedFingerprints.contains($0.fingerprint) }
+
+        if remainingAliases.count == 1, remainingEntries.count == 1 {
+            let alias = remainingAliases[0]
+            let entry = remainingEntries[0]
+            _ = try? accountsStore.upsertMenuMapping(
+                alias: alias,
+                labelFingerprint: entry.fingerprint,
+                menuIndex: entry.index,
+                displayLabel: entry.label
+            )
+            return
+        }
+
+        if entries.count == knownAliases.count {
+            for (idx, alias) in knownAliases.enumerated() where !mappedAliases.contains(alias) {
+                let entry = entries[idx]
+                if !mappedFingerprints.contains(entry.fingerprint) {
+                    _ = try? accountsStore.upsertMenuMapping(
+                        alias: alias,
+                        labelFingerprint: entry.fingerprint,
+                        menuIndex: entry.index,
+                        displayLabel: entry.label
+                    )
+                    mappedAliases.insert(alias)
+                    mappedFingerprints.insert(entry.fingerprint)
+                }
+            }
+        }
+    }
+
+    private func processAccountSwitchDrainIfReady() async {
+        guard !isProcessingAccountDrain else { return }
+        guard pendingAccountSwitch != nil || !deferredDispatches.isEmpty else { return }
+        isProcessingAccountDrain = true
+        defer { isProcessingAccountDrain = false }
+
+        let sys = await ax.systemState()
+        let currentActive = sys.activeUserAlias ?? "default"
+        guard activeTaskCount(for: currentActive) == 0 else {
+            return
+        }
+
+        // Batch Affinity: launch queued tasks targeting the already-active account before switching away
+        if let sameAccountBatch = deferredDispatches.removeValue(forKey: currentActive), !sameAccountBatch.isEmpty {
+            await launchDeferredBatch(sameAccountBatch)
+            return
+        }
+
+        let nextTarget = pendingAccountSwitch?.targetAlias ?? deferredDispatches.keys.sorted().first
+        guard let targetAlias = nextTarget else {
+            pendingAccountSwitch = nil
+            return
+        }
+
+        let batch = deferredDispatches.removeValue(forKey: targetAlias) ?? []
+        let switchReason = pendingAccountSwitch?.reason ?? "Queued account drain completed"
+        do {
+            if targetAlias != currentActive {
+                try await performSafeAccountSwitch(from: currentActive, to: targetAlias, reason: switchReason)
+            } else {
+                pendingAccountSwitch = nil
+            }
+            if !batch.isEmpty {
+                await launchDeferredBatch(batch)
+            }
+        } catch {
+            pendingAccountSwitch = nil
+            let castorErr = Self.asCastorError(error)
+            for item in batch {
+                await transitionTask(
+                    item.task.taskId,
+                    to: .failed,
+                    error: castorErr,
+                    message: "Account switch to \(targetAlias) failed: \(castorErr.message)",
+                    releaseSlot: false
+                )
+            }
+        }
+    }
+
+    private func launchDeferredBatch(_ batch: [DeferredDispatch]) async {
+        for item in batch {
+            if let existing = try? await store.loadTask(taskId: item.task.taskId), existing.phase.isTerminal {
+                continue
+            }
+            _ = try? await dispatchTaskNow(
+                initialTask: item.task,
+                mailbox: item.mailbox,
+                allowFolderMenu: item.allowFolderMenu,
+                convTitle: item.task.convTitle
+            )
         }
     }
 

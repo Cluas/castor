@@ -1,5 +1,7 @@
 import AppKit
 import ApplicationServices
+import CastorAX
+import QuartzCore
 import SwiftUI
 
 @MainActor
@@ -32,17 +34,53 @@ public enum CastorConsoleApp {
     ) throws {
         CastorLocalization.setTransientLanguage(language)
         defer { CastorLocalization.setTransientLanguage(nil) }
+        let darkSnapshot = ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_APPEARANCE"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() == "dark"
+        let transientPreset = ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_THEME"]
+            .flatMap(AppThemePreset.parse)
+        CastorTheme.setTransientOverride(
+            appearance: darkSnapshot ? .dark : .light,
+            preset: transientPreset
+        )
+        defer { CastorTheme.setTransientOverride(appearance: nil, preset: nil) }
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
 
         let store = ConsoleStore.makeSnapshotStore(tab: tab, showNewTask: showNewTask)
-        let targetSize = NSSize(width: 1060, height: 680)
-        let view = ConsoleMainView(store: store)
-            .frame(width: targetSize.width, height: targetSize.height)
-            .preferredColorScheme(.dark)
+        let isMenuBarSnapshot = ProcessInfo.processInfo.environment["CASTOR_SNAPSHOT_MENUBAR"] == "1"
+        let snapshotScheme: ColorScheme = darkSnapshot ? .dark : .light
+        let nsAppearance = NSAppearance(named: darkSnapshot ? .darkAqua : .aqua)
 
-        let hosting = NSHostingView(rootView: view)
-        hosting.frame = NSRect(origin: .zero, size: targetSize)
+        let hosting: NSView
+        let targetSize: NSSize
+
+        if isMenuBarSnapshot {
+            let popRoot = MenuBarPopoverView(store: store)
+                .environment(\.colorScheme, snapshotScheme)
+                .preferredColorScheme(snapshotScheme)
+            let popHost = NSHostingView(rootView: popRoot)
+            popHost.appearance = nsAppearance
+            popHost.frame = NSRect(x: 0, y: 0, width: 344, height: 480)
+            popHost.layoutSubtreeIfNeeded()
+            let measured = popHost.fittingSize
+            let resolvedSize = NSSize(width: 344, height: min(580, max(360, ceil(measured.height))))
+            popHost.frame = NSRect(origin: .zero, size: resolvedSize)
+            hosting = popHost
+            targetSize = resolvedSize
+        } else {
+            let resolvedSize = NSSize(width: 1140, height: 720)
+            let rootView = ConsoleMainView(store: store)
+            let view = rootView
+                .frame(width: resolvedSize.width, height: resolvedSize.height)
+                .environment(\.colorScheme, snapshotScheme)
+                .preferredColorScheme(snapshotScheme)
+            let mainHost = NSHostingView(rootView: view)
+            mainHost.appearance = nsAppearance
+            mainHost.frame = NSRect(origin: .zero, size: resolvedSize)
+            hosting = mainHost
+            targetSize = resolvedSize
+        }
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: targetSize),
@@ -50,8 +88,8 @@ public enum CastorConsoleApp {
             backing: .buffered,
             defer: false
         )
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.backgroundColor = NSColor(red: 0.031, green: 0.043, blue: 0.102, alpha: 1.0)
+        window.appearance = nsAppearance
+        window.backgroundColor = .windowBackgroundColor
         window.contentView = hosting
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
@@ -101,10 +139,13 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     private let openNewTask: Bool
 
     private var consoleWindow: CastorConsoleWindow?
+    private var settingsWindow: NSWindow?
     private var onboardingWindow: NSWindow?
     private var floatingDragController: FloatingAccessibilityDragController?
 
     private var statusItem: NSStatusItem?
+    private var statusPopover: NSPopover?
+    private var statusContextMenu: NSMenu?
     private var statusSummaryItem: NSMenuItem?
     private var toggleWindowItem: NSMenuItem?
     private var newTaskMenuItem: NSMenuItem?
@@ -116,12 +157,16 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     private var languageAutoItem: NSMenuItem?
     private var languageEnItem: NSMenuItem?
     private var languageZhItem: NSMenuItem?
+    private var themeMenuItem: NSMenuItem?
+    private var appearanceItems: [AppAppearancePreference: NSMenuItem] = [:]
+    private var themePresetItems: [AppThemePreset: NSMenuItem] = [:]
     private var quitStatusMenuItem: NSMenuItem?
     private var languageObserver: NSObjectProtocol?
+    private var themeObserver: NSObjectProtocol?
 
     private var activeTaskCount: Int = 0
     private var daemonOnline: Bool = false
-    private var tccTrusted: Bool = AXIsProcessTrusted()
+    private var tccTrusted: Bool = AXPrimitives.checkAccessibilityTrustedForGemini()
     private var hideGeneration: Int = 0
 
     init(store: ConsoleStore, initialTab: ConsoleStore.ConsoleTab, openNewTask: Bool) {
@@ -132,6 +177,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        CastorTheme.applyToApplication()
         installMainMenu()
         installStatusItem()
 
@@ -147,11 +193,29 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             }
         }
 
+        if themeObserver == nil {
+            themeObserver = NotificationCenter.default.addObserver(
+                forName: CastorTheme.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    CastorTheme.applyToApplication()
+                    self?.statusPopover?.appearance = NSApp.appearance
+                    self?.statusPopover?.contentViewController?.view.appearance = NSApp.appearance
+                    self?.refreshLocalizedMenus()
+                }
+            }
+        }
+
         store.onStatusSummaryChanged = { [weak self] activeCount, daemonOnline, tccTrusted in
             self?.updateStatusItem(activeCount: activeCount, daemonOnline: daemonOnline, tccTrusted: tccTrusted)
         }
         store.onOpenOnboardingRequested = { [weak self] in
             self?.showOnboardingWindow(autoOpenSettings: true)
+        }
+        store.onOpenSettingsRequested = { [weak self] tab in
+            self?.showSettingsWindow(tab: tab)
         }
         store.onHideToMenuBarRequested = { [weak self] in
             self?.hideConsoleToMenuBar()
@@ -162,7 +226,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
 
         store.start()
 
-        if AXIsProcessTrusted() {
+        if AXPrimitives.checkAccessibilityTrustedForGemini() {
             showConsoleWindow(tab: initialTab, newTask: openNewTask)
         } else {
             showOnboardingWindow(autoOpenSettings: true)
@@ -170,13 +234,12 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if AXIsProcessTrusted() {
+        if AXPrimitives.checkAccessibilityTrustedForGemini() {
             showConsoleWindow()
         } else if !flag {
             showOnboardingWindow(autoOpenSettings: true)
-        } else {
-            onboardingWindow?.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+        } else if let onboardingWindow {
+            bringWindowToFront(onboardingWindow)
         }
         return true
     }
@@ -185,6 +248,10 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         if let obs = languageObserver {
             NotificationCenter.default.removeObserver(obs)
             languageObserver = nil
+        }
+        if let obs = themeObserver {
+            NotificationCenter.default.removeObserver(obs)
+            themeObserver = nil
         }
         floatingDragController?.stop()
         store.onboardingViewModel.stopPolling()
@@ -202,12 +269,16 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSWindow else { return }
 
+        if closing === settingsWindow {
+            settingsWindow = nil
+        }
+
         if closing === onboardingWindow {
             floatingDragController?.stop()
             store.onboardingViewModel.stopPolling()
             onboardingWindow = nil
 
-            if AXIsProcessTrusted() && consoleWindow == nil {
+            if AXPrimitives.checkAccessibilityTrustedForGemini() && consoleWindow == nil {
                 showConsoleWindow(tab: initialTab, newTask: openNewTask)
                 return
             }
@@ -220,29 +291,28 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
 
     private func showConsoleWindow(tab: ConsoleStore.ConsoleTab? = nil, newTask: Bool = false) {
         if let tab {
-            store.selectedTab = tab
+            store.selectTab(tab)
         }
         if newTask {
             store.openNewTaskComposer()
         }
 
-        NSApp.setActivationPolicy(.regular)
+        let wasHidden = !(consoleWindow?.isVisible ?? false)
 
         if consoleWindow == nil {
             let rootView = ConsoleMainView(store: store)
-                .preferredColorScheme(.dark)
             let hosting = NSHostingController(rootView: rootView)
             let window = CastorConsoleWindow(contentViewController: hosting)
             window.title = "Castor"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
-            window.isMovableByWindowBackground = false
-            window.appearance = NSAppearance(named: .darkAqua)
-            window.backgroundColor = NSColor(red: 0.031, green: 0.043, blue: 0.102, alpha: 1.0)
+            window.isMovableByWindowBackground = true
+            window.backgroundColor = .windowBackgroundColor
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenPrimary]
             window.isReleasedWhenClosed = false
-            window.minSize = NSSize(width: 920, height: 580)
-            window.setContentSize(NSSize(width: 1060, height: 680))
+            window.minSize = NSSize(width: 940, height: 600)
+            window.setContentSize(NSSize(width: 1140, height: 720))
             window.center()
             window.delegate = self
             window.onCollapseToMenuBar = { [weak self] in
@@ -251,16 +321,73 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             consoleWindow = window
         }
 
-        if let window = consoleWindow {
-            window.alphaValue = 1.0
-            if window.isMiniaturized {
-                window.deminiaturize(nil)
-            }
-            window.makeKeyAndOrderFront(nil)
-        }
         hideGeneration += 1
-        NSApp.activate(ignoringOtherApps: true)
+        if let window = consoleWindow {
+            bringWindowToFront(window, fadeIn: wasHidden)
+        }
         store.setConsoleVisible(true)
+    }
+
+    private func bringWindowToFront(_ window: NSWindow, fadeIn: Bool = false) {
+        if let popover = statusPopover, popover.isShown {
+            let prevAnimates = popover.animates
+            popover.animates = false
+            popover.performClose(nil)
+            popover.animates = prevAnimates
+        }
+
+        let wasAccessory = (NSApp.activationPolicy() != .regular)
+        if wasAccessory {
+            NSApp.setActivationPolicy(.regular)
+        }
+        NSApp.unhide(nil)
+
+        window.collectionBehavior.insert(.moveToActiveSpace)
+        window.collectionBehavior.insert(.fullScreenPrimary)
+
+        if window.isMiniaturized {
+            window.deminiaturize(nil)
+        }
+
+        let shouldFade = fadeIn && !window.isVisible
+        window.alphaValue = shouldFade ? 0.0 : 1.0
+
+        // Briefly elevate to `.floating` so macOS 14+ cooperative activation cannot leave
+        // the window buried beneath another app when restored from `.accessory` / menu bar.
+        window.level = .floating
+        window.orderFrontRegardless()
+        window.makeKeyAndOrderFront(nil)
+        NSRunningApplication.current.activate(options: [.activateAllWindows])
+        NSApp.activate(ignoringOtherApps: true)
+
+        if shouldFade {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.16
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().alphaValue = 1.0
+            }
+        }
+
+        let expectedGen = hideGeneration
+        let delay: TimeInterval = wasAccessory ? 0.08 : 0.03
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self, weak window] in
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window, self.hideGeneration == expectedGen, window.isVisible else { return }
+                NSRunningApplication.current.activate(options: [.activateAllWindows])
+                NSApp.activate(ignoringOtherApps: true)
+                window.level = .normal
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self, weak window] in
+            Task { @MainActor [weak self, weak window] in
+                guard let self, let window, self.hideGeneration == expectedGen, window.isVisible, !NSApp.isActive else { return }
+                NSRunningApplication.current.activate(options: [.activateAllWindows])
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
     }
 
     private func hideConsoleToMenuBar() {
@@ -294,22 +421,20 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
 
         if onboardingWindow == nil {
             let rootView = OnboardingView(viewModel: vm)
-                .preferredColorScheme(.dark)
             let hosting = NSHostingController(rootView: rootView)
             let window = NSWindow(contentViewController: hosting)
             window.title = "Castor"
             window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
             window.titleVisibility = .hidden
             window.titlebarAppearsTransparent = true
-            window.isMovableByWindowBackground = false
-            window.appearance = NSAppearance(named: .darkAqua)
-            window.backgroundColor = NSColor(red: 0.035, green: 0.05, blue: 0.11, alpha: 1.0)
+            window.isMovableByWindowBackground = true
+            window.backgroundColor = .windowBackgroundColor
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 760, height: 560))
+            window.setContentSize(NSSize(width: 740, height: 540))
 
             if let screenFrame = NSScreen.main?.visibleFrame {
-                let x = screenFrame.minX + max(40, (screenFrame.width - 760) * 0.28)
-                let y = screenFrame.minY + (screenFrame.height - 560) * 0.56
+                let x = screenFrame.minX + max(40, (screenFrame.width - 740) * 0.34)
+                let y = screenFrame.minY + (screenFrame.height - 540) * 0.56
                 window.setFrameOrigin(NSPoint(x: x, y: y))
             } else {
                 window.center()
@@ -319,8 +444,13 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             onboardingWindow = window
         }
 
-        if floatingDragController == nil {
-            floatingDragController = FloatingAccessibilityDragController(viewModel: vm, mainWindow: onboardingWindow)
+        if vm.permissionTier == .legacyMacOS26OrEarlier {
+            if floatingDragController == nil {
+                floatingDragController = FloatingAccessibilityDragController(viewModel: vm, mainWindow: onboardingWindow)
+            }
+        } else {
+            floatingDragController?.stop()
+            floatingDragController = nil
         }
 
         let controller = floatingDragController
@@ -341,8 +471,9 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             self?.showConsoleWindow(tab: self?.initialTab, newTask: self?.openNewTask ?? false)
         }
 
-        onboardingWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let onboardingWindow {
+            bringWindowToFront(onboardingWindow)
+        }
 
         if !vm.tccTrusted {
             controller?.start()
@@ -354,10 +485,25 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         }
     }
 
+    private func showSettingsWindow(tab: ConsoleStore.PrefsTab? = nil) {
+        let target = tab ?? store.selectedPrefsTab
+        if store.selectedPrefsTab != target {
+            store.selectPrefsTab(target)
+        }
+        if store.sidebarCollapsed {
+            store.toggleSidebar()
+        }
+        if store.selectedTab != .settings || !store.settingsExpanded {
+            store.selectTab(.settings)
+        }
+        showConsoleWindow(tab: nil)
+    }
+
     private func updateDockPolicy() {
         let consoleVisible = consoleWindow?.isVisible ?? false
+        let settingsVisible = settingsWindow?.isVisible ?? false
         let onboardingVisible = onboardingWindow?.isVisible ?? false
-        if !consoleVisible && !onboardingVisible {
+        if !consoleVisible && !settingsVisible && !onboardingVisible {
             NSApp.setActivationPolicy(.accessory)
         } else {
             NSApp.setActivationPolicy(.regular)
@@ -372,7 +518,35 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             button.image = CastorIconLoader.makeMenuBarTemplateImage(pointSize: 18)
             button.imagePosition = .imageLeading
             button.toolTip = L("Castor — Background Tasks for Gemini", zh: "Castor — Gemini 后台任务调度中心")
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        let popoverRoot = MenuBarPopoverView(
+            store: store,
+            onOpenMainWindow: { [weak self] in
+                self?.menuOpenConsole(nil)
+            },
+            onOpenTask: { [weak self] taskId in
+                self?.jumpToTask(id: taskId)
+            },
+            onNewTask: { [weak self] in
+                self?.menuNewTask(nil)
+            },
+            onOpenSettings: { [weak self] in
+                self?.menuSelectTabSettings(nil)
+            },
+            onQuit: {
+                NSApp.terminate(nil)
+            }
+        )
+        let popController = NSHostingController(rootView: popoverRoot)
+        popover.contentViewController = popController
+        self.statusPopover = popover
 
         let menu = NSMenu()
         menu.delegate = self
@@ -438,6 +612,12 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         menu.addItem(langItem)
         self.languageMenuItem = langItem
 
+        let themeItem = NSMenuItem(title: L("Theme", zh: "外观主题"), action: nil, keyEquivalent: "")
+        let themeSubmenu = buildThemeMenu()
+        themeItem.submenu = themeSubmenu
+        menu.addItem(themeItem)
+        self.themeMenuItem = themeItem
+
         menu.addItem(NSMenuItem.separator())
 
         let quitItem = NSMenuItem(title: L("Quit Castor", zh: "退出 Castor"), action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
@@ -445,17 +625,48 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         menu.addItem(quitItem)
         self.quitStatusMenuItem = quitItem
 
-        item.menu = menu
+        self.statusContextMenu = menu
         self.statusItem = item
         refreshLocalizedMenus()
-        updateStatusItem(activeCount: 0, daemonOnline: false, tccTrusted: AXIsProcessTrusted())
+        updateStatusItem(activeCount: 0, daemonOnline: false, tccTrusted: AXPrimitives.checkAccessibilityTrustedForGemini())
+    }
+
+    @objc private func statusItemClicked(_ sender: Any?) {
+        guard let item = statusItem, let button = item.button else { return }
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)
+
+        if isRightClick, let menu = statusContextMenu {
+            statusPopover?.performClose(sender)
+            item.menu = menu
+            button.performClick(nil)
+            item.menu = nil
+            return
+        }
+
+        if let popover = statusPopover {
+            if popover.isShown {
+                popover.performClose(sender)
+            } else {
+                popover.appearance = NSApp.appearance
+                if let hostingView = popover.contentViewController?.view {
+                    hostingView.appearance = NSApp.appearance
+                }
+                Task { @MainActor [weak self] in
+                    await self?.store.refreshAll(quiet: true)
+                }
+                NSApp.activate(ignoringOtherApps: true)
+                popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            }
+        }
     }
 
     private func refreshLocalizedMenus() {
         installMainMenu()
         statusItem?.button?.toolTip = L("Castor — Background Tasks for Gemini", zh: "Castor — Gemini 后台任务调度中心")
-        let isVisible = consoleWindow?.isVisible == true
-        toggleWindowItem?.title = isVisible
+        let isFrontVisible = consoleWindow?.isVisible == true && NSApp.isActive
+        toggleWindowItem?.title = isFrontVisible
             ? L("Hide to Menu Bar", zh: "收起至状态栏")
             : L("Show Castor", zh: "打开 Castor 控制台")
         newTaskMenuItem?.title = L("New Task…", zh: "新建任务…")
@@ -470,6 +681,18 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         languageAutoItem?.state = pref == .system ? .on : .off
         languageEnItem?.state = pref == .en ? .on : .off
         languageZhItem?.state = pref == .zhHans ? .on : .off
+
+        themeMenuItem?.title = L("Theme", zh: "外观主题")
+        let curAppearance = CastorTheme.appearancePreference
+        for (ap, item) in appearanceItems {
+            item.title = ap.title
+            item.state = (ap == curAppearance) ? .on : .off
+        }
+        let curPreset = CastorTheme.themePreset
+        for (preset, item) in themePresetItems {
+            item.title = preset.title
+            item.state = (preset == curPreset) ? .on : .off
+        }
 
         updateCheckForUpdatesMenuItem(state: store.updater.state)
         updateStatusItem(activeCount: activeTaskCount, daemonOnline: daemonOnline, tccTrusted: tccTrusted)
@@ -491,8 +714,8 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        let isVisible = consoleWindow?.isVisible == true
-        toggleWindowItem?.title = isVisible
+        let isFrontVisible = consoleWindow?.isVisible == true && NSApp.isActive
+        toggleWindowItem?.title = isFrontVisible
             ? L("Hide to Menu Bar", zh: "收起至状态栏")
             : L("Show Castor", zh: "打开 Castor 控制台")
         let pref = CastorLocalization.preference
@@ -527,6 +750,9 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         mainMenu.addItem(appMenuItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: L("Open Castor", zh: "打开 Castor"), action: #selector(menuOpenConsole(_:)), keyEquivalent: "")
+        let settingsMenuItem = NSMenuItem(title: L("Settings…", zh: "设置…"), action: #selector(menuSelectTabSettings(_:)), keyEquivalent: ",")
+        settingsMenuItem.target = self
+        appMenu.addItem(settingsMenuItem)
         appMenu.addItem(NSMenuItem.separator())
         let quitItem = NSMenuItem(title: L("Quit Castor", zh: "退出 Castor"), action: #selector(menuQuitUI(_:)), keyEquivalent: "q")
         quitItem.target = self
@@ -539,6 +765,27 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         let newTaskItem = NSMenuItem(title: L("New Task…", zh: "新建任务…"), action: #selector(menuNewTask(_:)), keyEquivalent: "n")
         newTaskItem.target = self
         fileMenu.addItem(newTaskItem)
+        let cmdPaletteItem = NSMenuItem(title: L("Quick Jump…", zh: "快速跳转…"), action: #selector(menuToggleCommandPalette(_:)), keyEquivalent: "k")
+        cmdPaletteItem.target = self
+        fileMenu.addItem(cmdPaletteItem)
+        fileMenu.addItem(NSMenuItem.separator())
+        let tabTasksItem = NSMenuItem(title: L("Tasks", zh: "任务"), action: #selector(menuSelectTabTasks(_:)), keyEquivalent: "1")
+        tabTasksItem.target = self
+        fileMenu.addItem(tabTasksItem)
+        let tabPoolItem = NSMenuItem(title: L("Sessions", zh: "会话"), action: #selector(menuSelectTabPool(_:)), keyEquivalent: "2")
+        tabPoolItem.target = self
+        fileMenu.addItem(tabPoolItem)
+        let tabRoutingItem = NSMenuItem(title: L("Routing", zh: "账号路由"), action: #selector(menuSelectTabRouting(_:)), keyEquivalent: "3")
+        tabRoutingItem.target = self
+        fileMenu.addItem(tabRoutingItem)
+        let tabAgentsItem = NSMenuItem(title: L("Agents", zh: "客户端集成"), action: #selector(menuSelectTabAgents(_:)), keyEquivalent: "4")
+        tabAgentsItem.target = self
+        fileMenu.addItem(tabAgentsItem)
+        fileMenu.addItem(NSMenuItem.separator())
+        let toggleSidebarItem = NSMenuItem(title: L("Toggle Sidebar", zh: "显示/隐藏侧边栏"), action: #selector(menuToggleSidebar(_:)), keyEquivalent: "\\")
+        toggleSidebarItem.target = self
+        fileMenu.addItem(toggleSidebarItem)
+        fileMenu.addItem(NSMenuItem.separator())
         let closeItem = NSMenuItem(title: L("Hide to Menu Bar", zh: "收起至状态栏"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         fileMenu.addItem(closeItem)
         fileMenuItem.submenu = fileMenu
@@ -555,6 +802,11 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
         editMenu.addItem(withTitle: L("Select All", zh: "全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
 
+        let viewMenuItem = NSMenuItem()
+        mainMenu.addItem(viewMenuItem)
+        let viewMenu = buildThemeMenu(title: L("View", zh: "外观"))
+        viewMenuItem.submenu = viewMenu
+
         let windowMenuItem = NSMenuItem()
         mainMenu.addItem(windowMenuItem)
         let windowMenu = NSMenu(title: L("Window", zh: "窗口"))
@@ -569,7 +821,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     // MARK: - Actions
 
     @objc private func menuToggleConsole(_ sender: Any?) {
-        if consoleWindow?.isVisible == true {
+        if consoleWindow?.isVisible == true && NSApp.isActive {
             hideConsoleToMenuBar()
         } else {
             menuOpenConsole(sender)
@@ -581,7 +833,7 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     }
 
     @objc private func menuOpenConsole(_ sender: Any?) {
-        if AXIsProcessTrusted() {
+        if AXPrimitives.checkAccessibilityTrustedForGemini() {
             showConsoleWindow()
         } else {
             showOnboardingWindow(autoOpenSettings: true)
@@ -589,11 +841,69 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
     }
 
     @objc private func menuNewTask(_ sender: Any?) {
-        if AXIsProcessTrusted() {
+        if AXPrimitives.checkAccessibilityTrustedForGemini() {
             showConsoleWindow(tab: .tasks, newTask: true)
         } else {
             showOnboardingWindow(autoOpenSettings: true)
         }
+    }
+
+    @objc private func menuToggleCommandPalette(_ sender: Any?) {
+        guard AXPrimitives.checkAccessibilityTrustedForGemini() else {
+            showOnboardingWindow(autoOpenSettings: true)
+            return
+        }
+        if consoleWindow?.isVisible != true {
+            showConsoleWindow()
+        }
+        withAnimation(ConsoleMotion.overlay) {
+            store.showCommandPalette.toggle()
+            if !store.showCommandPalette {
+                store.commandPaletteQuery = ""
+            }
+        }
+    }
+
+    private func jumpToTask(id: String) {
+        guard AXPrimitives.checkAccessibilityTrustedForGemini() else {
+            showOnboardingWindow(autoOpenSettings: true)
+            return
+        }
+        showConsoleWindow(tab: .tasks)
+        store.selectTask(id)
+    }
+
+    @objc private func menuSelectTabTasks(_ sender: Any?) {
+        guard AXPrimitives.checkAccessibilityTrustedForGemini() else { return }
+        showConsoleWindow(tab: .tasks)
+    }
+
+    @objc private func menuSelectTabRouting(_ sender: Any?) {
+        guard AXPrimitives.checkAccessibilityTrustedForGemini() else { return }
+        showConsoleWindow(tab: .routing)
+    }
+
+    @objc private func menuSelectTabPool(_ sender: Any?) {
+        guard AXPrimitives.checkAccessibilityTrustedForGemini() else { return }
+        showConsoleWindow(tab: .pool)
+    }
+
+    @objc private func menuSelectTabAgents(_ sender: Any?) {
+        guard AXPrimitives.checkAccessibilityTrustedForGemini() else { return }
+        showConsoleWindow(tab: .integrations)
+    }
+
+    @objc private func menuToggleSidebar(_ sender: Any?) {
+        guard AXPrimitives.checkAccessibilityTrustedForGemini() else { return }
+        if consoleWindow?.isVisible != true {
+            showConsoleWindow()
+        }
+        store.toggleSidebar()
+    }
+
+    @objc private func menuSelectTabSettings(_ sender: Any?) {
+        guard AXPrimitives.checkAccessibilityTrustedForGemini() else { return }
+        showSettingsWindow(tab: store.selectedPrefsTab)
     }
 
     @objc private func menuOpenGemini(_ sender: Any?) {
@@ -613,8 +923,8 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
             store.updater.restartIntoUpdatedApp()
             return
         }
-        if AXIsProcessTrusted() {
-            showConsoleWindow(tab: .integrations)
+        if AXPrimitives.checkAccessibilityTrustedForGemini() {
+            showSettingsWindow(tab: .updates)
         } else {
             showOnboardingWindow(autoOpenSettings: true)
         }
@@ -627,6 +937,63 @@ private final class CastorConsoleAppDelegate: NSObject, NSApplicationDelegate, N
 
     @objc private func menuSelectLanguageEnglish(_ sender: Any?) {
         store.setLanguagePreference(.en)
+    }
+
+    private func buildThemeMenu(title: String = "") -> NSMenu {
+        let menu = NSMenu(title: title)
+        let curAppearance = CastorTheme.appearancePreference
+        let isMainBuild = title.isEmpty
+
+        if isMainBuild {
+            appearanceItems.removeAll()
+            themePresetItems.removeAll()
+        }
+
+        for ap in AppAppearancePreference.allCases {
+            let item = NSMenuItem(
+                title: ap.title,
+                action: #selector(menuSelectAppearance(_:)),
+                keyEquivalent: ""
+            )
+            item.representedObject = ap.rawValue
+            item.target = self
+            item.state = (ap == curAppearance) ? .on : .off
+            menu.addItem(item)
+            if isMainBuild {
+                appearanceItems[ap] = item
+            }
+        }
+
+        menu.addItem(NSMenuItem.separator())
+
+        let curPreset = CastorTheme.themePreset
+        for preset in AppThemePreset.allCases {
+            let item = NSMenuItem(
+                title: preset.title,
+                action: #selector(menuSelectThemePreset(_:)),
+                keyEquivalent: ""
+            )
+            item.representedObject = preset.rawValue
+            item.target = self
+            item.state = (preset == curPreset) ? .on : .off
+            menu.addItem(item)
+            if isMainBuild {
+                themePresetItems[preset] = item
+            }
+        }
+        return menu
+    }
+
+    @objc private func menuSelectAppearance(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let parsed = AppAppearancePreference.parse(raw) else { return }
+        store.setAppearancePreference(parsed)
+    }
+
+    @objc private func menuSelectThemePreset(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let parsed = AppThemePreset.parse(raw) else { return }
+        store.setThemePreset(parsed)
     }
 
     @objc private func menuSelectLanguageChinese(_ sender: Any?) {

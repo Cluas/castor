@@ -183,7 +183,49 @@ public final class DaemonService: @unchecked Sendable {
                 return .response(try okResponse(id: request.id, value: result))
 
             case "pool.status":
-                let result = try await scheduler.status()
+                var result = try await scheduler.status()
+                let accountsInfo = await supervisor.listAccounts()
+                result.accounts = accountsInfo.accounts
+                result.pendingAccountSwitch = accountsInfo.pendingSwitch
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "account.list":
+                let params = try decodeOptionalParams(AccountListParams.self, from: request.params)
+                let result = await supervisor.listAccounts(syncLabels: params?.syncLabels ?? false)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "account.switch":
+                let params = try decodeRequiredParams(AccountSwitchParams.self, from: request.params)
+                let result = try await supervisor.switchAccount(params)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "account.cancelSwitch":
+                let result = await supervisor.cancelPendingAccountSwitch()
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "account.setNickname":
+                let params = try decodeRequiredParams(AccountNicknameParams.self, from: request.params)
+                let result = try await supervisor.setAccountNickname(params)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "account.setPolicy":
+                let params = try decodeOptionalParams(AccountPolicyParams.self, from: request.params) ?? AccountPolicyParams()
+                let result = try await supervisor.setAccountPolicy(params)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "account.addRoute":
+                let params = try decodeRequiredParams(AccountRouteAddParams.self, from: request.params)
+                let result = try await supervisor.addAccountRoute(params)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "account.updateRoute":
+                let params = try decodeRequiredParams(AccountRouteUpdateParams.self, from: request.params)
+                let result = try await supervisor.updateAccountRoute(params)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "account.removeRoute":
+                let params = try decodeRequiredParams(AccountRouteRemoveParams.self, from: request.params)
+                let result = try await supervisor.removeAccountRoute(params)
                 return .response(try okResponse(id: request.id, value: result))
 
             case "pool.prepare":
@@ -214,6 +256,25 @@ public final class DaemonService: @unchecked Sendable {
             case "task.cancel":
                 let params = try decodeRequiredParams(TaskCancelParams.self, from: request.params)
                 let result = try await supervisor.cancel(params)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "task.respond":
+                let params = try decodeRequiredParams(TaskRespondParams.self, from: request.params)
+                let result = try await supervisor.respond(params)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "approvals.list":
+                let result = await supervisor.listApprovals()
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "approvals.add":
+                let params = try decodeRequiredParams(ApprovalAddParams.self, from: request.params)
+                let result = await supervisor.addApproval(path: params.path, source: params.source)
+                return .response(try okResponse(id: request.id, value: result))
+
+            case "approvals.revoke":
+                let params = try decodeRequiredParams(ApprovalRevokeParams.self, from: request.params)
+                let result = await supervisor.revokeApproval(path: params.path)
                 return .response(try okResponse(id: request.id, value: result))
 
             case "task.get":
@@ -268,6 +329,10 @@ public final class DaemonService: @unchecked Sendable {
         let lanSnapshot = lanLock.withLock { state in
             (running: state.gateway?.isRunning ?? false, port: state.gateway?.listeningPort)
         }
+        let accountsInfo = await supervisor.listAccounts()
+        let activeNick = sys.activeUserAlias.flatMap { activeAlias in
+            accountsInfo.accounts.first(where: { $0.alias == activeAlias })?.nickname
+        }
 
         return DaemonHealthResult(
             daemonVersion: daemonVersion,
@@ -278,7 +343,14 @@ public final class DaemonService: @unchecked Sendable {
             geminiRunning: sys.geminiRunning,
             screenLocked: sys.screenLocked,
             displayAsleep: sys.displayAsleep,
+            passwordRequired: sys.passwordRequired,
+            keybagLockState: sys.keybagLockState,
+            graceRemainingSec: sys.graceRemainingSec,
+            screenSaverRunning: sys.screenSaverRunning,
             activeUserAlias: sys.activeUserAlias,
+            activeUserNickname: activeNick,
+            accountCount: accountsInfo.accounts.count,
+            pendingAccountSwitch: accountsInfo.pendingSwitch,
             connectedFolders: sys.connectedFolders,
             activeTaskCount: activeCount,
             idleSlotCount: idleCount,
